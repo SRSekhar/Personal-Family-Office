@@ -28,6 +28,7 @@ import {
     requiredAssumptionPercent,
 } from './fire-simulator-input.js';
 import {
+    FIRE_RUN_MAX_AGE_DAYS,
     FIRE_SIMULATION_RECORDS_STORAGE_NAMESPACE,
     appendFireSimulationRun,
     readFireSimulationRecords,
@@ -135,7 +136,9 @@ function run(mode) {
     try {
         const input = readInput();
         const result = simulateFireLifecycle(input);
-        line(results, `Your assumptions: return ${(input.expectedAnnualReturn * 100).toFixed(2)}%, inflation ${(input.annualInflationRate * 100).toFixed(2)}%, ` +
+        line(results, `Simulation as of ${input.asOfDate} (not a forecast). ` +
+            `Your assumptions: return ${(input.expectedAnnualReturn * 100).toFixed(2)}%, inflation ${(input.annualInflationRate * 100).toFixed(2)}% ` +
+            `(return is an effective annual rate; monthly rate (1 + r)^(1/12) - 1, not r/12), ` +
             `contribution ${rupees(input.monthlyContributionPaise)}/month growing ${(input.annualContributionGrowthRate * 100).toFixed(2)}%/yr, ` +
             `expenses ${rupees(input.monthlyExpensesTodayPaise)}/month today, withdrawal rate ${(input.withdrawalRate * 100).toFixed(2)}%, ` +
             `age ${input.currentAgeYears} → target ${input.targetAgeYears} → life expectancy ${input.lifeExpectancyAgeYears}. Simulation only.`);
@@ -145,14 +148,14 @@ function run(mode) {
             `target corpus today ${rupees(result.targetCorpusTodayPaise)}`);
         for (const warning of result.warnings) {line(results, `Warning: ${warning}`);}
         line(results, result.financialIndependenceDate
-            ? `Projected FI date ${result.financialIndependenceDate} at age ${result.financialIndependenceAgeYears.toFixed(1)} (${result.reachedByTargetAge ? 'by' : 'after'} target age ${input.targetAgeYears})`
+            ? `Simulated FI date under these assumptions ${result.financialIndependenceDate} at age ${result.financialIndependenceAgeYears.toFixed(1)} (${result.reachedByTargetAge ? 'by' : 'after'} target age ${input.targetAgeYears}); not a forecast`
             : 'FI target not reached by the target age under these assumptions; withdrawal from the target age is shown below.');
         const targetMonth = (input.targetAgeYears - input.currentAgeYears) * 12;
         line(results, result.simulatedMonths >= targetMonth
             ? `Balance at target age ${rupees(result.balanceAtTargetAgePaise)} vs target corpus ${rupees(result.targetCorpusAtTargetAgePaise)}`
             : `Ending balance at age ${result.simulationEndAgeYears.toFixed(1)} ${rupees(result.balanceAtTargetAgePaise)} ` +
                 `(run ended before target age ${input.targetAgeYears}) vs target corpus at target age ${rupees(result.targetCorpusAtTargetAgePaise)}`);
-        line(results, `Required starting monthly contribution for target age: ${rupees(requiredMonthlyContributionForFire(input))}`);
+        line(results, `Required starting monthly contribution for target age: ${rupees(requiredMonthlyContributionForFire(input))} (under the same assumptions; simulation only)`);
         line(results, result.depletionAgeYears
             ? `Withdrawal phase depletes at age ${result.depletionAgeYears.toFixed(1)} under these assumptions.`
             : result.truncated
@@ -160,9 +163,35 @@ function run(mode) {
                     `(not depleted by the cap; life expectancy age ${input.lifeExpectancyAgeYears} was not simulated, so survival to it is unknown).`
                 : `Balance at life expectancy ${rupees(result.balanceAtLifeExpectancyPaise)} (not depleted).`);
         if (mode === 'sensitivity') {
+            // Deltas are fixed by this view, so they are stated before
+            // the table rather than hidden in the code: return and
+            // inflation ±1.00pp, contribution ±10.00%, one at a time.
             const rows = fireSensitivityTable(input, { returnDelta: 0.01, inflationDelta: 0.01, contributionDeltaRate: 0.1 });
-            renderTable(results, ['Scenario (your base ± delta)', 'FI age', 'Balance at target age'],
-                rows.map((r) => [r.label, r.financialIndependenceAgeYears?.toFixed(1) ?? 'not reached', rupees(r.balanceAtTargetAgePaise)]));
+            const omitted = rows[0]?.omittedVariations ?? [];
+            line(results, 'Sensitivity: one assumption varied at a time around your base — ' +
+                'return ±1.00pp, inflation ±1.00pp, contribution ±10.00%. These are directional ' +
+                'variations, not adverse/best-case bounds and not a combined stress; no row ' +
+                'moves two assumptions at once.' +
+                (omitted.length === 0
+                    ? ' No variation was omitted.'
+                    : ` Omitted, not clamped: ${omitted.join(' ')} The table is asymmetric.`));
+            renderTable(results,
+                ['Variation (absolute assumption)', 'Return', 'Inflation', 'Contribution/month', 'Simulated FI age', 'Balance at target age', 'Depletion age'],
+                rows.map((r) => [r.label,
+                    `${(r.expectedAnnualReturn * 100).toFixed(2)}%`,
+                    `${(r.annualInflationRate * 100).toFixed(2)}%`,
+                    rupees(r.monthlyContributionPaise),
+                    r.financialIndependenceAgeYears?.toFixed(1) ??
+                        (r.simulationTruncated
+                            ? `not reached by age ${r.simulationEndAgeYears.toFixed(1)} (simulation cap; beyond it unknown)`
+                            : `not reached by life expectancy age ${input.lifeExpectancyAgeYears}`),
+                    r.balanceAtTargetAgeIsEndingBalance
+                        ? `${rupees(r.balanceAtTargetAgePaise)} (ending balance at age ${r.simulationEndAgeYears.toFixed(1)}; run ended before target age)`
+                        : rupees(r.balanceAtTargetAgePaise),
+                    r.depletionAgeYears?.toFixed(1) ??
+                        (r.simulationTruncated
+                            ? `not depleted by age ${r.simulationEndAgeYears.toFixed(1)} (simulation cap; survival to life expectancy age ${input.lifeExpectancyAgeYears} unknown)`
+                            : 'not depleted')]));
         }
         if (mode === 'compare') {
             const scenarios = [['a', 'Scenario A'], ['b', 'Scenario B']]
@@ -177,14 +206,21 @@ function run(mode) {
                 throw new Error('Name at least one scenario (A or B) with your return and inflation assumptions to compare.');
             }
             const compared = compareFireSimulationScenarios(input, scenarios);
-            line(results, 'Scenario comparison — your labelled assumptions only; no scenario is ranked or recommended. Simulation only.');
+            line(results, 'Scenario comparison — your labelled assumptions only; no scenario is ranked or recommended. Simulation only. ' +
+                'Labels are yours, so a scenario is only "adverse" or "best" if you named and set it that way.');
             renderTable(results, ['Scenario', 'Return', 'Inflation', 'FI age', 'Balance at target age', 'Depletion age'],
                 compared.map(({ name, result: r }, i) => [name,
                     `${(scenarios[i].expectedAnnualReturn * 100).toFixed(2)}%`,
                     `${(scenarios[i].annualInflationRate * 100).toFixed(2)}%`,
-                    r.financialIndependenceAgeYears?.toFixed(1) ?? 'not reached',
+                    r.financialIndependenceAgeYears?.toFixed(1) ??
+                        (r.truncated
+                            ? `not reached by age ${r.simulationEndAgeYears.toFixed(1)} (simulation cap; beyond it unknown)`
+                            : `not reached by life expectancy age ${input.lifeExpectancyAgeYears}`),
                     rupees(r.balanceAtTargetAgePaise),
-                    r.depletionAgeYears?.toFixed(1) ?? 'not depleted']));
+                    r.depletionAgeYears?.toFixed(1) ??
+                        (r.truncated
+                            ? `not depleted by age ${r.simulationEndAgeYears.toFixed(1)} (simulation cap; survival to life expectancy age ${input.lifeExpectancyAgeYears} unknown)`
+                            : 'not depleted')]));
         }
         if (mode === 'montecarlo') {
             const mc = simulateFireMonteCarlo(input, {
@@ -193,16 +229,25 @@ function run(mode) {
                 annualVolatility: requiredPct('firesim-mc-volatility', 'Monte Carlo volatility (%)'),
             });
             line(results, `Monte Carlo (${mc.trials} seeded paths, volatility ${(mc.annualVolatility * 100).toFixed(1)}% supplied by you): ` +
+                `seed ${mc.seed} (form value — same seed and assumptions reproduce this result), ` +
+                `monthly draws with arithmetic mean from your effective annual return ${(mc.expectedAnnualReturn * 100).toFixed(2)}% ` +
+                '(arithmetic, not geometric/compound: if that return is a CAGR-style assumption, ' +
+                'volatility drag means the median path is expected to lag the deterministic path) with ' +
+                `deterministic inflation ${(mc.annualInflationRate * 100).toFixed(2)}% in every path; ` +
                 `${(mc.survivedShare * 100).toFixed(1)}% of simulated paths not depleted ` +
                 (mc.truncated
                     ? `by the simulation cap at age ${mc.simulationEndAgeYears.toFixed(1)} (life expectancy age ` +
                         `${input.lifeExpectancyAgeYears} not simulated; survival to it is unknown); `
                     : 'before life expectancy; ') +
-                `median ending balance ${rupees(mc.medianBalanceAtLifeExpectancyPaise)}, 10th percentile ${rupees(mc.tenthPercentileBalancePaise)}. ` +
+                `median ending balance ${rupees(mc.medianBalanceAtLifeExpectancyPaise)}, ` +
+                `10th percentile (nearest-rank) ${rupees(mc.tenthPercentileBalancePaise)}. ` +
                 'A share of simulated paths, not a probability of real outcomes.');
+            line(results, `Monte Carlo model: ${mc.returnModel}`);
+            line(results, `Percentiles: ${mc.percentileMethod}`);
+            for (const warning of mc.warnings) {line(results, `Warning: ${warning}`);}
         }
         line(results, `Totals over simulated horizon: contributions ${rupees(result.totalContributionsPaise)}, withdrawals ${rupees(result.totalWithdrawalsPaise)}.`);
-        renderTable(results, ['Age', 'Phase', 'Balance', 'Target corpus', 'Contributions (cum.)', 'Withdrawals (cum.)', 'Events net (cum.)'],
+        renderTable(results, ['Age', 'Phase', 'Balance', 'Target corpus', 'Contributions (that year)', 'Withdrawals (that year)', 'Events net (that year)'],
             result.rows.map((r) => [r.ageYears.toFixed(0), r.phase, rupees(r.balancePaise), rupees(r.targetCorpusPaise),
                 rupees(r.contributionsPaise), rupees(r.withdrawalsPaise), rupees(r.eventNetPaise)]));
         // Persist the run for the monthly report (and backup/server
@@ -220,7 +265,8 @@ function run(mode) {
             }));
             line(results, appended
                 ? `Run saved (valued ${savedRun.input.asOfDate}). The monthly report will read this `
-                    + 'saved run with its valuation date; it is disclosed unavailable there once stale.'
+                    + `saved run with its valuation date within the existing ${FIRE_RUN_MAX_AGE_DAYS}-day `
+                    + 'staleness limit (threshold pending owner ruling); after that it is disclosed unavailable there.'
                 : `Identical run already saved (valued ${savedRun.input.asOfDate}); no duplicate was stored.`);
             renderSavedRunStatus();
         } catch (error) {
@@ -234,6 +280,18 @@ function run(mode) {
     }
 }
 
+function savedRunAgeText(asOfDate) {
+    const now = new Date();
+    const pad = (value) => String(value).padStart(2, '0');
+    const today = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+    const ageDays = Math.round(
+        (Date.parse(`${today}T00:00:00.000Z`) - Date.parse(`${asOfDate}T00:00:00.000Z`)) / 86400000,
+    );
+    if (ageDays < 0) return 'future-dated relative to today';
+    if (ageDays > FIRE_RUN_MAX_AGE_DAYS) return `${ageDays} days old — stale under the existing limit`;
+    return `${ageDays} day${ageDays === 1 ? '' : 's'} old`;
+}
+
 function renderSavedRunStatus() {
     const status = $('firesim-saved-status');
     if (!status) return;
@@ -242,9 +300,12 @@ function renderSavedRunStatus() {
         status.textContent = latest === null
             ? 'No FIRE run saved yet. Running the simulator saves the run and your assumptions '
                 + 'for the monthly report; assumption fields themselves are never prefilled.'
-            : `Latest saved FIRE run: valued ${latest.input.asOfDate}, recorded ${latest.recordedAt}, `
-                + `projected FI date ${latest.result.financialIndependenceDate ?? 'not reached under its assumptions'}. `
-                + 'The monthly report reads this run and discloses it unavailable once stale.';
+            : `Latest saved FIRE run: valued ${latest.input.asOfDate} (${savedRunAgeText(latest.input.asOfDate)}), `
+                + `recorded ${latest.recordedAt}, simulated FI date under its assumptions `
+                + `${latest.result.financialIndependenceDate ?? 'not reached under its assumptions'} (not a forecast). `
+                + `The monthly report uses this run only within the existing ${FIRE_RUN_MAX_AGE_DAYS}-day ` +
+                'staleness limit and discloses it unavailable after that; that threshold is the ' +
+                'implemented policy and is still pending owner ruling, so it is disclosed, not changed here.';
     } catch (error) {
         status.textContent = 'Saved FIRE runs could not be read: '
             + (error instanceof Error ? error.message : String(error));

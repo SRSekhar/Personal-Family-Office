@@ -1,4 +1,5 @@
 import {
+    canonicalSectorIdentity,
     resolveInstrumentClassification,
     type InstrumentAssetClass,
     type InstrumentCapBand,
@@ -115,7 +116,12 @@ export function applyInstrumentClassificationsToRiskHoldings<T extends Classifia
             const holdingValue = holding[field];
             if (holdingValue === undefined) {
                 filled[field] = classificationValue;
-            } else if (holdingValue !== classificationValue) {
+            } else if (field === 'sector'
+                // Sector comparison is canonical (WP30-02): spelling
+                // variants of one sector are not a conflict, and the
+                // caller's recorded label is kept exactly as supplied.
+                ? canonicalSectorIdentity(holdingValue) !== canonicalSectorIdentity(classificationValue)
+                : holdingValue !== classificationValue) {
                 conflicts.push({ instrumentId: holding.instrumentId, field, holdingValue, classificationValue });
             }
         }
