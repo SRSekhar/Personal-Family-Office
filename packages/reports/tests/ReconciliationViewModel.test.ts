@@ -67,17 +67,45 @@ function purchase(id: string): InvestmentTransaction {
     });
 }
 
-function dividend(id: string, externalReference?: string): InvestmentTransaction {
+function dividend(
+    id: string,
+    externalReference?: string,
+    amount = 250,
+    correctionOfTransactionId?: string,
+): InvestmentTransaction {
     return new InvestmentTransaction({
         id: Identifier.create(id),
         accountId: 'account-1',
         instrumentId: 'instrument-1',
         type: InvestmentTransactionType.Dividend,
-        cashAmount: new Money(250, Currency.INR),
+        cashAmount: new Money(amount, Currency.INR),
         date: new Date('2026-02-01T00:00:00.000Z'),
         recordedAt: new Date('2026-02-01T00:00:00.000Z'),
         ...(externalReference === undefined ? {} : { externalReference }),
+        ...(correctionOfTransactionId === undefined
+            ? {}
+            : {
+                  correctionOfTransactionId,
+                  provenance: { source: 'reconciliation-proposal', sourceId: 'proposal-1' },
+              }),
     });
+}
+
+interface TamperModel {
+    status: string;
+    holdingsSectionStatus: string;
+    statementSectionStatus: string;
+    holdings: Array<Record<string, unknown>>;
+    cash: Array<Record<string, unknown>>;
+    findings: unknown[];
+    matchedPairs: Array<Record<string, unknown>>;
+    statementRows: Array<Record<string, unknown>>;
+    duplicateCandidates: Array<Record<string, unknown>>;
+    summary: Record<string, unknown>;
+}
+
+function cloneModel(model: unknown): TamperModel {
+    return JSON.parse(JSON.stringify(model)) as TamperModel;
 }
 
 /** Ledger: buy 10 @ 100, one 250 dividend. Cash: 500000 - 100000 + 25000. */
@@ -265,6 +293,12 @@ describe('WP30-09 reconciliation view-model', () => {
             },
         ]);
         expect(model.summary.confirmedDuplicateGroupCount).toBe(0);
+        // Both copies were consumed by exact statement matches, so the
+        // suspicion is statement-corroborated: visible, but a fully
+        // corroborated ledger reconciles.
+        expect(model.duplicateCandidates[0]?.statementCorroborated).toBe(true);
+        expect(model.duplicateCandidates[0]?.relatedCandidateIds).toEqual([]);
+        expect(model.status).toBe('reconciled');
     });
 
     it('flags exactly one excess copy when the ledger duplicates a statement dividend', () => {
@@ -293,7 +327,8 @@ describe('WP30-09 reconciliation view-model', () => {
             confidence: 'suspected',
             disposition: 'review-required',
             excessCount: 1,
-            amountPaise: 25_000,
+            amountMinorUnits: 25_000,
+            statementCorroborated: false,
         });
         // The excess copy names the consumed counterpart it equals,
         // and the canonical extra-in-ledger row is never discarded.
@@ -301,6 +336,15 @@ describe('WP30-09 reconciliation view-model', () => {
         expect(['tx-div-1', 'tx-div-2']).toContain(excess[0]?.consumedCounterpartTransactionId);
         expect(excess[0]?.transactionIds[0]).not.toBe(excess[0]?.consumedCounterpartTransactionId);
         expect(model.statementRows.map((row) => row.kind)).toContain('extra-in-ledger');
+        // The within-ledger group and the excess candidate describe the
+        // same copy and cross-reference each other, never double-count.
+        const within = model.duplicateCandidates.find(
+            (candidate) => candidate.origin === 'within-ledger',
+        );
+        expect(within).toBeDefined();
+        expect(excess[0]?.relatedCandidateIds).toEqual([within?.candidateId]);
+        expect(within?.relatedCandidateIds).toEqual([excess[0]?.candidateId]);
+        expect(within?.statementCorroborated).toBe(false);
     });
 
     it('flags an excess statement copy when the statement duplicates a ledger dividend', () => {
@@ -502,6 +546,368 @@ describe('WP30-09 reconciliation view-model', () => {
         expect(() => {
             validateReconciliationViewModel(relabelled);
         }).toThrow(/status/);
+    });
+
+    it('derives no excess copy from an amount-mismatch pair', () => {
+        const model = createReconciliationViewModel(
+            baseInput({
+                transactions: [
+                    purchase('tx-buy'),
+                    dividend('tx-div-1', 'DIV-1'),
+                    dividend('tx-div-2', 'DIV-1'),
+                ],
+                declaredCash: [
+                    {
+                        accountId: 'account-1',
+                        currency: Currency.INR,
+                        openingBalancePaise: 500_000,
+                        expectedBalancePaise: 450_000,
+                    },
+                ],
+                statementTransactions: [purchase('stmt-buy'), dividend('stmt-div', 'DIV-1', 300)],
+                statementWindow,
+            }),
+        );
+        expect(model.matchedPairs.map((pair) => pair.kind)).toContain('amount-mismatch');
+        // The consumed statement row was not equal, so the identical
+        // extra ledger copy is an ordinary extra, not an excess copy.
+        expect(model.summary.excessDuplicateCandidateCount).toBe(0);
+        expect(model.statementRows.map((row) => row.kind)).toContain('extra-in-ledger');
+    });
+
+    it('derives no excess copy from a suspected-match pair', () => {
+        const model = createReconciliationViewModel(
+            baseInput({
+                transactions: [
+                    purchase('tx-buy'),
+                    dividend('tx-div-1', 'DIV-1'),
+                    dividend('tx-div-2', 'DIV-1'),
+                ],
+                declaredCash: [
+                    {
+                        accountId: 'account-1',
+                        currency: Currency.INR,
+                        openingBalancePaise: 500_000,
+                        expectedBalancePaise: 450_000,
+                    },
+                ],
+                statementTransactions: [purchase('stmt-buy'), dividend('stmt-div', ' div-1 ')],
+                statementWindow,
+            }),
+        );
+        expect(model.matchedPairs.map((pair) => pair.kind)).toContain('suspected-match');
+        expect(model.summary.excessDuplicateCandidateCount).toBe(0);
+        expect(model.statementRows.map((row) => row.kind)).toContain('extra-in-ledger');
+    });
+
+    it('flags an excess copy equal only after correction netting, with correction ids', () => {
+        const model = createReconciliationViewModel(
+            baseInput({
+                transactions: [
+                    purchase('tx-buy'),
+                    dividend('tx-div-basis', undefined, 300),
+                    dividend('tx-div-correction', undefined, -50, 'tx-div-basis'),
+                    dividend('tx-div-excess'),
+                ],
+                declaredCash: [
+                    {
+                        accountId: 'account-1',
+                        currency: Currency.INR,
+                        openingBalancePaise: 500_000,
+                        expectedBalancePaise: 450_000,
+                    },
+                ],
+                statementTransactions: [purchase('stmt-buy'), dividend('stmt-div')],
+                statementWindow,
+            }),
+        );
+        const pair = model.matchedPairs.find(
+            (candidate) =>
+                candidate.kind === 'matched' && candidate.ledgerTransactionId === 'tx-div-basis',
+        );
+        expect(pair?.ledgerCorrectionTransactionIds).toEqual(['tx-div-correction']);
+        expect(pair?.statementCorrectionTransactionIds).toEqual([]);
+        const excess = model.duplicateCandidates.filter(
+            (candidate) => candidate.origin === 'ledger-excess',
+        );
+        expect(excess).toHaveLength(1);
+        expect(excess[0]?.transactionIds).toEqual(['tx-div-excess']);
+        expect(excess[0]?.consumedCounterpartTransactionId).toBe('tx-div-basis');
+        expect(excess[0]?.amountMinorUnits).toBe(25_000);
+    });
+
+    it('does not flag a raw-identical basis whose net unit differs', () => {
+        const model = createReconciliationViewModel(
+            baseInput({
+                transactions: [
+                    purchase('tx-buy'),
+                    dividend('tx-div-basis'),
+                    dividend('tx-div-correction', undefined, -50, 'tx-div-basis'),
+                    dividend('tx-div-extra'),
+                ],
+                declaredCash: [
+                    {
+                        accountId: 'account-1',
+                        currency: Currency.INR,
+                        openingBalancePaise: 500_000,
+                        expectedBalancePaise: 445_000,
+                    },
+                ],
+                statementTransactions: [purchase('stmt-buy'), dividend('stmt-div', undefined, 200)],
+                statementWindow,
+            }),
+        );
+        expect(model.summary.excessDuplicateCandidateCount).toBe(0);
+        expect(model.statementRows.map((row) => row.kind)).toContain('extra-in-ledger');
+    });
+
+    it('flags a statement excess equal to a correction-netted statement unit', () => {
+        const model = createReconciliationViewModel(
+            baseInput({
+                statementTransactions: [
+                    purchase('stmt-buy'),
+                    dividend('stmt-div-basis', undefined, 300),
+                    dividend('stmt-div-correction', undefined, -50, 'stmt-div-basis'),
+                    dividend('stmt-div-excess'),
+                ],
+                statementWindow,
+            }),
+        );
+        const pair = model.matchedPairs.find(
+            (candidate) => candidate.statementTransactionId === 'stmt-div-basis',
+        );
+        expect(pair?.statementCorrectionTransactionIds).toEqual(['stmt-div-correction']);
+        const excess = model.duplicateCandidates.filter(
+            (candidate) => candidate.origin === 'statement-excess',
+        );
+        expect(excess).toHaveLength(1);
+        expect(excess[0]?.transactionIds).toEqual(['stmt-div-excess']);
+        expect(excess[0]?.consumedCounterpartTransactionId).toBe('stmt-div-basis');
+    });
+
+    it('states a non-whole minor-unit candidate amount as null, never rounded', () => {
+        const model = createReconciliationViewModel(
+            baseInput({
+                transactions: [
+                    purchase('tx-buy'),
+                    dividend('tx-div-1', undefined, 250.001),
+                    dividend('tx-div-2', undefined, 250.001),
+                ],
+            }),
+        );
+        const within = model.duplicateCandidates.find(
+            (candidate) => candidate.origin === 'within-ledger',
+        );
+        expect(within?.amountMinorUnits).toBeNull();
+        expect(model.findings.map((finding) => finding.kind)).toContain('non-whole-paise-amount');
+    });
+
+    it('rejects tampering that hides row differences behind deleted findings', () => {
+        const model = createReconciliationViewModel(
+            baseInput({
+                declaredHoldings: [
+                    {
+                        accountId: 'account-1',
+                        instrumentId: 'instrument-1',
+                        quantity: 9,
+                        costBasisPaise: 90_000,
+                        currency: Currency.INR,
+                    },
+                ],
+            }),
+        );
+        const hidden = cloneModel(model);
+        hidden.findings = [];
+        hidden.summary['findingCount'] = 0;
+        hidden.status = 'reconciled';
+        expect((): void => {
+            validateReconciliationViewModel(hidden);
+        }).toThrow(/status/);
+
+        const cashModel = createReconciliationViewModel(
+            baseInput({
+                declaredCash: [
+                    {
+                        accountId: 'account-1',
+                        currency: Currency.INR,
+                        openingBalancePaise: 500_000,
+                        expectedBalancePaise: 424_000,
+                    },
+                ],
+            }),
+        );
+        const hiddenCash = cloneModel(cashModel);
+        hiddenCash.findings = [];
+        hiddenCash.summary['findingCount'] = 0;
+        hiddenCash.status = 'reconciled';
+        expect((): void => {
+            validateReconciliationViewModel(hiddenCash);
+        }).toThrow(/status/);
+    });
+
+    it('rejects row vocabulary, arithmetic and null-pattern tampering', () => {
+        const model = createReconciliationViewModel(
+            baseInput({
+                statementTransactions: [purchase('stmt-buy'), dividend('stmt-div')],
+                statementWindow,
+            }),
+        );
+        const mutations: Array<(draft: TamperModel) => void> = [
+            (draft): void => {
+                draft.holdings[0]['status'] = 'banana';
+            },
+            (draft): void => {
+                draft.holdings[0]['confidence'] = 'banana';
+            },
+            (draft): void => {
+                draft.cash[0]['status'] = 'banana';
+            },
+            (draft): void => {
+                draft.cash[0]['confidence'] = 'suspected';
+            },
+            (draft): void => {
+                draft.holdings[0]['costBasisDifferencePaise'] = 1;
+            },
+            (draft): void => {
+                draft.holdings[0]['declaredCostBasisPaise'] = 99_999;
+            },
+            (draft): void => {
+                draft.holdings[0]['declaredQuantity'] = null;
+            },
+            (draft): void => {
+                draft.cash[0]['declaredBalancePaise'] = null;
+            },
+            (draft): void => {
+                draft.holdingsSectionStatus = 'banana';
+            },
+            (draft): void => {
+                draft.statementSectionStatus = 'banana';
+            },
+        ];
+        for (const mutate of mutations) {
+            const draft = cloneModel(model);
+            mutate(draft);
+            expect((): void => {
+                validateReconciliationViewModel(draft);
+            }).toThrow(RangeError);
+        }
+        const declaredOnly = createReconciliationViewModel(
+            baseInput({ transactions: [], declaredCash: [] }),
+        );
+        const zeroed = cloneModel(declaredOnly);
+        zeroed.holdings[0]['calculatedQuantity'] = 0;
+        expect((): void => {
+            validateReconciliationViewModel(zeroed);
+        }).toThrow(RangeError);
+    });
+
+    it('rejects matched-pair tampering that disagrees with statement rows', () => {
+        const model = createReconciliationViewModel(
+            baseInput({
+                transactions: [
+                    purchase('tx-buy'),
+                    dividend('tx-div-basis', undefined, 300),
+                    dividend('tx-div-correction', undefined, -50, 'tx-div-basis'),
+                ],
+                declaredCash: [
+                    {
+                        accountId: 'account-1',
+                        currency: Currency.INR,
+                        openingBalancePaise: 500_000,
+                        expectedBalancePaise: 425_000,
+                    },
+                ],
+                statementTransactions: [purchase('stmt-buy'), dividend('stmt-div')],
+                statementWindow,
+            }),
+        );
+        const mutations: Array<(draft: TamperModel) => void> = [
+            (draft): void => {
+                draft.matchedPairs[1]['ledgerPaise'] = 24_000;
+                draft.matchedPairs[1]['differencePaise'] = 1_000;
+            },
+            (draft): void => {
+                draft.matchedPairs[1]['ledgerCorrectionTransactionIds'] = [];
+            },
+            (draft): void => {
+                draft.matchedPairs[1]['kind'] = 'amount-mismatch';
+            },
+            (draft): void => {
+                draft.matchedPairs[1]['confidence'] = 'suspected';
+            },
+            (draft): void => {
+                draft.matchedPairs = draft.matchedPairs.slice(0, 1);
+                draft.summary['statementMatchedPairCount'] = 1;
+            },
+            (draft): void => {
+                draft.statementRows[1]['kind'] = 'banana';
+            },
+        ];
+        for (const mutate of mutations) {
+            const draft = cloneModel(model);
+            mutate(draft);
+            expect((): void => {
+                validateReconciliationViewModel(draft);
+            }).toThrow(RangeError);
+        }
+    });
+
+    it('rejects corroboration and cross-reference tampering', () => {
+        const corroborated = createReconciliationViewModel(
+            baseInput({
+                transactions: [purchase('tx-buy'), dividend('tx-div-1'), dividend('tx-div-2')],
+                declaredCash: [
+                    {
+                        accountId: 'account-1',
+                        currency: Currency.INR,
+                        openingBalancePaise: 500_000,
+                        expectedBalancePaise: 450_000,
+                    },
+                ],
+                statementTransactions: [
+                    purchase('stmt-buy'),
+                    dividend('stmt-div-1'),
+                    dividend('stmt-div-2'),
+                ],
+                statementWindow,
+            }),
+        );
+        const downgraded = cloneModel(corroborated);
+        downgraded.duplicateCandidates[0]['statementCorroborated'] = false;
+        expect((): void => {
+            validateReconciliationViewModel(downgraded);
+        }).toThrow(/statementCorroborated/);
+
+        const excessModel = createReconciliationViewModel(
+            baseInput({
+                transactions: [purchase('tx-buy'), dividend('tx-div-1'), dividend('tx-div-2')],
+                declaredCash: [
+                    {
+                        accountId: 'account-1',
+                        currency: Currency.INR,
+                        openingBalancePaise: 500_000,
+                        expectedBalancePaise: 450_000,
+                    },
+                ],
+                statementTransactions: [purchase('stmt-buy'), dividend('stmt-div-1')],
+                statementWindow,
+            }),
+        );
+        const unlinked = cloneModel(excessModel);
+        for (const candidate of unlinked.duplicateCandidates) {
+            candidate['relatedCandidateIds'] = [];
+        }
+        expect((): void => {
+            validateReconciliationViewModel(unlinked);
+        }).toThrow(/relatedCandidateIds/);
+        const falselyCorroborated = cloneModel(excessModel);
+        for (const candidate of falselyCorroborated.duplicateCandidates) {
+            candidate['statementCorroborated'] = true;
+        }
+        falselyCorroborated.status = 'reconciled';
+        expect((): void => {
+            validateReconciliationViewModel(falselyCorroborated);
+        }).toThrow(RangeError);
     });
 
     it('is deterministic for the same inputs', () => {
