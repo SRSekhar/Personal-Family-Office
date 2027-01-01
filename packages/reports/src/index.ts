@@ -1,11 +1,13 @@
 /**
- * ============================================================================
+ * =====================================================================
+export {
  * PFO OS
  * Personal Family Office Operating System
  * ----------------------------------------------------------------------------
  * Package: @pfo/reports
  * Description: Deterministic financial report models and renderers.
- * ============================================================================
+ * =====================================================================
+export {
  */
 
 export { createPortfolioReport, renderPortfolioReportHtml } from './PortfolioReport.js';
@@ -230,3 +232,53 @@ export type {
     PrintReportPackSection,
     PrintReportPackSectionInput,
 } from './PrintReportPack.js';
+
+export {
+    CONTEXT_PACK_BRIDGE_RECORDS_SCHEMA_VERSION,
+    CONTEXT_PACK_DISCLOSURES,
+    CONTEXT_PACK_IMPORT_ITEM_KINDS,
+    CONTEXT_PACK_IMPORT_ORIGIN,
+    CONTEXT_PACK_REPLY_INSTRUCTIONS,
+    CONTEXT_PACK_SCHEMA_VERSION,
+    CONTEXT_PACK_SHARE_LOG_SCHEMA_VERSION,
+    CONTEXT_PACK_TEMPLATES,
+    CONTEXT_PACK_TIER,
+    MAX_CONTEXT_PACK_IMPORT_ITEMS,
+    MAX_CONTEXT_PACK_INBOX_RECORDS,
+    MAX_CONTEXT_PACK_REPLY_BYTES,
+    MAX_CONTEXT_PACK_SHARE_LOG_ENTRIES,
+    contextPackBandLabels,
+    contextPackCanonicalJson,
+    contextPackJsonHasDuplicateKeys,
+    contextPackSha256Hex,
+    createContextPackPreview,
+    decideContextPackInboxRecord,
+    emptyContextPackBridgeRecords,
+    exportContextPackPreview,
+    recordContextPackImport,
+    scanContextPackNeverLeaves,
+    validateContextPack,
+    validateContextPackBridgeRecords,
+    validateContextPackReply,
+    validateContextPackShareLog,
+} from './ContextPackBridge.js';
+export type {
+    ContextPack,
+    ContextPackBridgeRecords,
+    ContextPackExportConsent,
+    ContextPackField,
+    ContextPackFieldDefinition,
+    ContextPackFieldInput,
+    ContextPackFieldKind,
+    ContextPackGenerationInput,
+    ContextPackImportItem,
+    ContextPackImportItemKind,
+    ContextPackImportValidation,
+    ContextPackInboxRecord,
+    ContextPackPreview,
+    ContextPackRedactionReport,
+    ContextPackShareLogEntry,
+    ContextPackTemplate,
+    ContextPackTemplateId,
+    ContextPackWithheldField,
+} from './ContextPackBridge.js';
