@@ -66,11 +66,14 @@ export interface MonthlyReportFireProgress {
     readonly liabilitiesMinorUnits?: number;
     /** Investable assets minus liabilities: the simulated opening balance. */
     readonly openingBalanceMinorUnits?: number;
-    /** Projected FI date under the stated assumptions, or null. */
+    /** Simulated FI date under the stated assumptions (not a forecast), or null. */
     readonly financialIndependenceDate?: string | null;
 }
 
-/** Staleness horizon for persisted FIRE progress, in days. */
+/** Staleness horizon for persisted FIRE progress, in days. Existing
+ * implemented policy; the owner ruling on the threshold is still
+ * pending (AUDIT-01 OD-04), so reports disclose it rather than
+ * silently treating it as settled. */
 export const FIRE_PROGRESS_MAX_AGE_DAYS = 45;
 
 export interface MonthlyReportOwnerDecision {
@@ -792,13 +795,16 @@ export function renderMonthlyFamilyOfficeReportHtml(report: MonthlyFamilyOfficeR
                   ['Progress', formatPercentage(report.fireProgress.progressFraction)],
                   ...(report.fireProgress.financialIndependenceDate !== undefined
                       ? [[
-                            'Projected FI date (scenario)',
+                            'Simulated FI date (scenario, not a forecast)',
                             report.fireProgress.financialIndependenceDate
                                 ?? 'Not reached under the stated assumptions',
                         ] as const]
                       : []),
               ]) +
-              `<p>Scenario under stated assumptions, not a guaranteed outcome. ${escapeHtml(report.fireProgress.assumptionsNote)}</p>`;
+              `<p>Scenario under stated assumptions, not a forecast or guaranteed outcome. ` +
+              `Saved runs older than the existing ${String(FIRE_PROGRESS_MAX_AGE_DAYS)}-day staleness ` +
+              `limit (threshold pending owner ruling) are refused as stale, not shown as current. ` +
+              `${escapeHtml(report.fireProgress.assumptionsNote)}</p>`;
 
     const alerts =
         report.riskAlerts.length === 0
@@ -2346,7 +2352,7 @@ function validateFireProgress(
         }
         if (ageDays > FIRE_PROGRESS_MAX_AGE_DAYS) {
             throw new RangeError(
-                `fireProgress is stale: valued ${value.valuationDate}, ${String(ageDays)} days before the report valuation date (limit ${String(FIRE_PROGRESS_MAX_AGE_DAYS)} days); disclose it unavailable instead of rendering it as current.`,
+                `fireProgress is stale: valued ${value.valuationDate}, ${String(ageDays)} days before the report valuation date (existing limit ${String(FIRE_PROGRESS_MAX_AGE_DAYS)} days, threshold pending owner ruling); disclose it unavailable instead of rendering it as current.`,
             );
         }
     }

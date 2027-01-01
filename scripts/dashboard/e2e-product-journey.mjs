@@ -12,6 +12,17 @@
  *      (permitted-source copy, paid gate off, persisted counts),
  *      monitoring (refresh renders overall/backup/drill state) and
  *      distinct accessible names for their primary controls.
+ *   1M. Mobile navigation disclosure (WP30-03) — at 320px and
+ *      375px the Menu toggle opens the primary nav, Tab reaches
+ *      its first link, Escape from inside the list closes it and
+ *      returns focus to the toggle, Escape with focus elsewhere
+ *      neither closes it nor steals focus, selecting a destination
+ *      navigates (hash, aria-current and breadcrumb synced), closes
+ *      the disclosure and returns focus to the toggle, breakpoint
+ *      crossings never strand focus on a hidden control, and
+ *      neither the open list nor the document overflows
+ *      horizontally. No modal dialog is opened in this step, so no
+ *      dialog handler is armed and no evaluate runs under one.
  *   2. Family setup — members, institutions, accounts and a manual
  *      holding are created, saved, and still there after a server
  *      restart on the same database.
@@ -709,6 +720,170 @@ try {
     await page.waitForFunction(() => globalThis.document
         .querySelector('.nav-item[href="#family-setup"]')?.getAttribute('aria-current') === 'page');
     assertNoPageErrors(pageErrors, 'navigation');
+
+    tracker.step('1M. mobile navigation disclosure');
+    // 1M. Mobile navigation disclosure (WP30-03) at 320px and
+    // 375px, in a separate page per width so the main page's hash,
+    // viewport and workspace state are untouched. Waits key on the
+    // synced state (aria-expanded / aria-current / breadcrumb /
+    // activeElement), never on the hash alone. The destination link
+    // is addressed by its unique href inside the primary nav: its
+    // accessible name also carries the decorative icon glyph, so a
+    // name locator would not be exact. No click here opens a modal
+    // dialog, so there is no dialog handler to arm before clicking
+    // and no evaluate runs while one is open.
+    for (const width of [320, 375]) {
+        const mobile = await context.newPage();
+        const mobileErrors = trackPageErrors(mobile);
+        try {
+            await mobile.setViewportSize({ width, height: 800 });
+            await mobile.goto(baseUrl + '#overview', { waitUntil: 'load' });
+            await mobile.waitForFunction(() => globalThis.document
+                .querySelector('.nav-item[href="#overview"]')
+                ?.getAttribute('aria-current') === 'page');
+            const toggle = mobile.getByRole('button', { name: 'Menu', exact: true });
+            assert.equal(await toggle.count(), 1,
+                width + 'px: exactly one Menu toggle by accessible name');
+            assert.equal(await mobile.locator('#mobile-nav-toggle').count(), 1);
+            const nav = mobile.locator('#primary-navigation');
+            const overviewLink = nav.locator('a.nav-item[href="#overview"]');
+            const recordsLink = nav.locator('a.nav-item[href="#records"]');
+            assert.equal(await overviewLink.count(), 1,
+                width + 'px: overview link is unique inside the primary nav');
+            assert.equal(await recordsLink.count(), 1,
+                width + 'px: records link is unique inside the primary nav');
+            const activeId = () => mobile.evaluate(
+                () => globalThis.document.activeElement?.id ?? '');
+            const activeHref = () => mobile.evaluate(
+                () => globalThis.document.activeElement?.getAttribute('href') ?? '');
+            const assertNoHorizontalOverflow = async (when) => {
+                assert.ok(await mobile.evaluate(() =>
+                    globalThis.document.documentElement.scrollWidth
+                        <= globalThis.document.documentElement.clientWidth + 1),
+                width + 'px: no document horizontal overflow ' + when);
+                assert.ok(await nav.evaluate((element) =>
+                    element.scrollWidth <= element.clientWidth + 1),
+                width + 'px: nav list contains its content ' + when);
+            };
+            const waitExpanded = (expanded) => mobile.waitForFunction(
+                (value) => globalThis.document.querySelector('#mobile-nav-toggle')
+                    ?.getAttribute('aria-expanded') === value, String(expanded));
+            const waitFocusOnToggle = () => mobile.waitForFunction(
+                () => globalThis.document.activeElement?.id === 'mobile-nav-toggle');
+
+            // Closed by default: toggle visible (and tall enough to
+            // tap), list hidden, nothing overflows.
+            assert.equal(await toggle.isVisible(), true,
+                width + 'px: Menu toggle is visible');
+            assert.ok((await toggle.boundingBox()).height >= 40,
+                width + 'px: Menu toggle is at least 40px tall');
+            assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
+            assert.equal(await toggle.getAttribute('aria-controls'), 'primary-navigation');
+            assert.equal(await nav.isHidden(), true,
+                width + 'px: primary nav starts hidden');
+            await assertNoHorizontalOverflow('while closed');
+
+            // Keyboard open: focus stays on the toggle, Tab moves
+            // into the disclosed list, Escape from inside the list
+            // closes it and returns focus to the toggle.
+            await toggle.focus();
+            await mobile.keyboard.press('Enter');
+            await waitExpanded(true);
+            assert.equal(await nav.isVisible(), true,
+                width + 'px: primary nav opens');
+            assert.equal(await recordsLink.isVisible(), true,
+                width + 'px: destinations are reachable when open');
+            assert.equal(await activeId(), 'mobile-nav-toggle',
+                width + 'px: opening keeps focus on the toggle');
+            await assertNoHorizontalOverflow('while open');
+            await mobile.keyboard.press('Tab');
+            await mobile.waitForFunction(() => globalThis.document.activeElement
+                ?.getAttribute('href') === '#overview');
+            assert.equal(await activeHref(), '#overview',
+                width + 'px: Tab from the toggle reaches the first nav link');
+            await mobile.keyboard.press('Escape');
+            await waitExpanded(false);
+            await waitFocusOnToggle();
+            assert.equal(await nav.isHidden(), true,
+                width + 'px: Escape closes the disclosure');
+            assert.equal(await activeId(), 'mobile-nav-toggle',
+                width + 'px: Escape returns focus to the toggle');
+
+            // Escape with focus outside the disclosure must neither
+            // close it nor steal focus (WP30-03 defect); Escape from
+            // a nav link still closes and returns focus.
+            await toggle.click();
+            await waitExpanded(true);
+            await mobile.locator('#export-button').focus();
+            await mobile.keyboard.press('Escape');
+            assert.equal(await toggle.getAttribute('aria-expanded'), 'true',
+                width + 'px: Escape outside the nav leaves it open');
+            assert.equal(await activeId(), 'export-button',
+                width + 'px: Escape outside the nav does not steal focus');
+            await recordsLink.focus();
+            await mobile.keyboard.press('Escape');
+            await waitExpanded(false);
+            await waitFocusOnToggle();
+
+            // Selecting a destination navigates and closes: hash,
+            // aria-current and breadcrumb all sync (not hash alone),
+            // focus returns to the toggle because the selected link
+            // becomes hidden, and the destination section renders.
+            await toggle.click();
+            await waitExpanded(true);
+            await recordsLink.click();
+            // Split waits, same assertions: a single conjunction
+            // timeout (the first CI run of this step) does not say
+            // which condition never held. Navigation state first,
+            // then toggle focus, which the app restores after the
+            // fragment navigation that would otherwise reset it.
+            await mobile.waitForFunction(() => globalThis.location.hash === '#records'
+                && globalThis.document.querySelector('.nav-item[href="#records"]')
+                    ?.getAttribute('aria-current') === 'page'
+                && globalThis.document.querySelector('#page-breadcrumb')
+                    ?.textContent === 'Financial records'
+                && globalThis.document.querySelector('#mobile-nav-toggle')
+                    ?.getAttribute('aria-expanded') === 'false');
+            await waitFocusOnToggle();
+            assert.equal(await activeId(), 'mobile-nav-toggle',
+                width + 'px: selecting a destination returns focus to the toggle');
+            assert.equal(await nav.isHidden(), true,
+                width + 'px: selecting a destination closes the disclosure');
+            assert.equal(await mobile.locator('#records').isVisible(), true,
+                width + 'px: destination section renders after navigation');
+            await assertNoHorizontalOverflow('after navigation');
+
+            // Breakpoint crossings never strand focus on a hidden
+            // control. Open, focus a link, cross to desktop: the
+            // list stays visible and keeps focus, state resets.
+            await toggle.click();
+            await waitExpanded(true);
+            await recordsLink.focus();
+            await mobile.setViewportSize({ width: 1280, height: 900 });
+            await waitExpanded(false);
+            assert.equal(await toggle.isHidden(), true,
+                width + 'px: toggle hides above the breakpoint');
+            assert.equal(await nav.isVisible(), true,
+                width + 'px: nav is always visible above the breakpoint');
+            assert.equal(await activeHref(), '#records',
+                width + 'px: crossing to desktop keeps focus on the visible link');
+            // Cross back: the closed list hides, so focus is rescued
+            // to the toggle instead of dropping to <body>.
+            await mobile.setViewportSize({ width, height: 800 });
+            await waitFocusOnToggle();
+            assert.equal(await nav.isHidden(), true,
+                width + 'px: nav is closed again below the breakpoint');
+            // Cross to desktop with the toggle focused: focus lands
+            // on the current destination in the visible nav.
+            await mobile.setViewportSize({ width: 1280, height: 900 });
+            await mobile.waitForFunction(() => globalThis.document.activeElement
+                ?.getAttribute('href') === '#records');
+            assert.equal(await toggle.isHidden(), true);
+            assertNoPageErrors(mobileErrors, 'mobile navigation disclosure ' + width + 'px');
+        } finally {
+            await mobile.close();
+        }
+    }
 
     // Private workspace: the family record and the ledger live here.
     await page.locator('#switch-private-button').click();
