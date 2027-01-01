@@ -1,5 +1,12 @@
 # Sprint 3 assurance
 
+WP30-06 delta retest vs main `4649cbaa` (2027-01-01):
+[docs/audit/DELTA_RETEST_4649CBAA.md](../../docs/audit/DELTA_RETEST_4649CBAA.md)
+— 16 S1s: 7 FIXED / 6 PARTIAL / 3 OWNER-GATED / 0 STANDING, with
+targeted-suite evidence (251 tests, IST). Historical rows below are
+unchanged; the delta document supersedes their state column only
+where it cites evidence.
+
 Use the [authoritative current register](REMAINING_GAPS.md). [Test and journey evidence](SPRINT3_ASSURANCE.md) records limits. #667 adds catalog-copy rehearsals. #668 adds split invariants and typed store verification. The review desk appends research revisions and validates automation drafts without activation.
 
 ## Archived through Sprint 2
