@@ -2787,13 +2787,16 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     // drain timeout) force-closes the rest so the database close on
     // the server 'close' event still runs. A forced drain is named
     // on stderr and exits non-zero — it is not a clean stop.
-    const shutdown = createGracefulShutdown(server, {
+    // signalTarget installs the SIGINT/SIGTERM handlers and removes
+    // exactly those handlers when the server closes or shutdown
+    // completes, so a later Ctrl+C is not swallowed by a finished
+    // shutdown if this process stays alive for other work.
+    createGracefulShutdown(server, {
+        signalTarget: process,
         onDrained: () => { process.exitCode = 0; },
         onForced: (reason) => {
             process.stderr.write(`PFO dashboard shutdown forced (${reason}): remaining connections were closed without draining.\n`);
             process.exitCode = 1;
         },
     });
-    process.on('SIGINT', shutdown.stop);
-    process.on('SIGTERM', shutdown.stop);
 }
