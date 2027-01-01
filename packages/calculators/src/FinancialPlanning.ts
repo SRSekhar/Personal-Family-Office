@@ -4,8 +4,9 @@ import { calculateLoanAmortizationMath } from './LoanAmortizationMath.js';
 /**
  * Deterministic financial-planning calculators (Mission 7, Agent 7).
  *
- * All monetary values are integer paise (INR). Rates are nominal annual
- * decimals: 0.07 means 7%. Nothing here is a forecast, a recommendation,
+ * All monetary values are integer paise (INR). Return rates are
+ * effective annual decimals: 0.07 means 7%, converted monthly as
+ * (1 + r)^(1/12) - 1 (not r/12). Nothing here is a forecast, a recommendation,
  * or a guarantee: every function is a scenario calculation under
  * caller-supplied assumptions, and callers must disclose those
  * assumptions alongside any result.
@@ -76,7 +77,7 @@ export const MAX_PLANNING_MONTHS = 1200;
  * Projects a goal's accumulated amount month by month.
  *
  * Each month the opening balance grows at the monthly rate derived from
- * the assumed nominal annual return, then the month's contribution is
+ * the assumed effective annual return, then the month's contribution is
  * added (end-of-month contributions). Contributions grow annually by
  * `annualContributionGrowthRate` on each anniversary of the as-of date.
  * Every monthly balance is rounded to the nearest whole paise, so the
@@ -469,6 +470,41 @@ export interface PlanningSensitivityAnalysis {
     readonly scenarios: readonly PlanningSensitivityScenario[];
     readonly onTrackCount: number;
     readonly scenarioCount: number;
+    /** Base assumptions and the exact deltas actually applied (defaults included). */
+    readonly assumptions: {
+        readonly expectedAnnualReturn: number;
+        readonly annualInflationRate: number;
+        readonly returnDelta: number;
+        readonly contributionDelta: number;
+        readonly inflationDelta: number;
+    };
+    /**
+     * Variations omitted because they would leave the valid range
+     * (return at or below -100%, inflation below 0%), each named with
+     * the value it would have taken; empty when the table is
+     * symmetric. Omitted rows are never clamped, and
+     * `onTrackCount`/`scenarioCount` count only evaluated rows, so
+     * the denominator shrinks when this list is non-empty.
+     */
+    readonly omittedScenarios: readonly string[];
+    /** How to read the rows: one-at-a-time variations, not bounds or probabilities. */
+    readonly disclosure: string;
+}
+
+function variedInflationTargetPaise(
+    targetPaise: number,
+    baseInflationRate: number,
+    variedInflationRate: number,
+    months: number,
+): number {
+    const adjusted = Math.round(
+        targetPaise *
+            Math.pow((1 + variedInflationRate) / (1 + baseInflationRate), months / 12),
+    );
+    if (!Number.isSafeInteger(adjusted)) {
+        throw new RangeError('The varied inflation target is outside the supported numeric range.');
+    }
+    return adjusted;
 }
 
 /**
@@ -480,6 +516,16 @@ export interface PlanningSensitivityAnalysis {
  *
  * Deltas are caller-supplied with documented defaults: return ±1
  * percentage point, contribution ±10%, inflation ±1 percentage point.
+ * The applied deltas are echoed in `assumptions` so a default is never
+ * silent. Rows vary one assumption at a time; they are not
+ * adverse/base/best cases or bounds on outcomes.
+ *
+ * Inflation rows move the nominal target by the delta only: the base
+ * target is treated as already embedding base inflation over the
+ * horizon, so the varied target is
+ * target * ((1 + base + delta) / (1 + base))^(months/12). Applying the
+ * absolute varied rate to the nominal target would double-count base
+ * inflation (AUDIT-01 A01-C02-04).
  */
 export function analyzePlanningSensitivity(
     goal: PlanningGoal,
@@ -510,6 +556,12 @@ export function analyzePlanningSensitivity(
             throw new RangeError(`${name} must be a finite non-negative decimal.`);
         }
     }
+    if (contributionDelta > 1) {
+        throw new RangeError(
+            'contributionDelta must be at most 1: a larger delta would make the lowered ' +
+            'contribution negative, which is not a sensitivity scenario.',
+        );
+    }
     const months = wholeMonthsBetween(asOf, validated.target);
     const base = projectPlanningGoal(goal, { asOfDate: asOf, expectedAnnualReturn });
     const scenario = (
@@ -524,9 +576,14 @@ export function analyzePlanningSensitivity(
         isOnTrack: projectedPaise >= targetPaise,
     });
     const scenarios: PlanningSensitivityScenario[] = [
-        scenario('Base assumptions', base.projectedPaise, validated.targetAmountPaise),
         scenario(
-            `Return ${formatDeltaPercent(expectedAnnualReturn + returnDelta)}`,
+            `Base assumptions (return ${formatDeltaPercent(expectedAnnualReturn)}, ` +
+                `inflation ${formatDeltaPercent(options.annualInflationRate)})`,
+            base.projectedPaise,
+            validated.targetAmountPaise,
+        ),
+        scenario(
+            `Return +${(returnDelta * 100).toFixed(2)}pp (to ${formatDeltaPercent(expectedAnnualReturn + returnDelta)})`,
             projectPlanningGoal(goal, {
                 asOfDate: asOf,
                 expectedAnnualReturn: expectedAnnualReturn + returnDelta,
@@ -534,12 +591,14 @@ export function analyzePlanningSensitivity(
             validated.targetAmountPaise,
         ),
     ];
+    const omittedScenarios: string[] = [];
     // A lowered return below -100% is not a scenario at all: it is omitted
-    // rather than reported with a substituted value.
+    // rather than reported with a substituted value, and named in
+    // `omittedScenarios` so the asymmetry is disclosed in the result.
     if (expectedAnnualReturn - returnDelta > -1) {
         scenarios.push(
             scenario(
-                `Return ${formatDeltaPercent(expectedAnnualReturn - returnDelta)}`,
+                `Return -${(returnDelta * 100).toFixed(2)}pp (to ${formatDeltaPercent(expectedAnnualReturn - returnDelta)})`,
                 projectPlanningGoal(goal, {
                     asOfDate: asOf,
                     expectedAnnualReturn: expectedAnnualReturn - returnDelta,
@@ -547,10 +606,16 @@ export function analyzePlanningSensitivity(
                 validated.targetAmountPaise,
             ),
         );
+    } else {
+        omittedScenarios.push(
+            `Return -${(returnDelta * 100).toFixed(2)}pp omitted: it would be ` +
+                `${formatDeltaPercent(expectedAnnualReturn - returnDelta)} (at or below -100%), ` +
+                'which is not a scenario; it was not clamped.',
+        );
     }
     scenarios.push(
         scenario(
-            `Contribution +${String(Math.round(contributionDelta * 100))}%`,
+            `Contribution +${(contributionDelta * 100).toFixed(2)}% (to ${String(Math.round(validated.monthlyContributionPaise * (1 + contributionDelta)))} paise/month)`,
             projectPlanningGoal(
                 {
                     ...validated,
@@ -563,7 +628,7 @@ export function analyzePlanningSensitivity(
             validated.targetAmountPaise,
         ),
         scenario(
-            `Contribution -${String(Math.round(contributionDelta * 100))}%`,
+            `Contribution -${(contributionDelta * 100).toFixed(2)}% (to ${String(Math.round(validated.monthlyContributionPaise * (1 - contributionDelta)))} paise/month)`,
             projectPlanningGoal(
                 {
                     ...validated,
@@ -576,19 +641,66 @@ export function analyzePlanningSensitivity(
             validated.targetAmountPaise,
         ),
         scenario(
-            `Inflation +${String(Math.round(inflationDelta * 100))}pp on target`,
+            `Inflation +${(inflationDelta * 100).toFixed(2)}pp on target ` +
+                `(${formatDeltaPercent(options.annualInflationRate)} to ` +
+                `${formatDeltaPercent(options.annualInflationRate + inflationDelta)}; delta only)`,
             base.projectedPaise,
-            inflationAdjustedTargetPaise(
+            variedInflationTargetPaise(
                 validated.targetAmountPaise,
+                options.annualInflationRate,
                 options.annualInflationRate + inflationDelta,
                 months,
             ),
         ),
     );
+    // Symmetric lowered-inflation row when it stays within the valid
+    // non-negative range; omitted (never clamped) below 0% and named
+    // in `omittedScenarios`.
+    if (options.annualInflationRate - inflationDelta >= 0) {
+        scenarios.push(
+            scenario(
+                `Inflation -${(inflationDelta * 100).toFixed(2)}pp on target ` +
+                    `(${formatDeltaPercent(options.annualInflationRate)} to ` +
+                    `${formatDeltaPercent(options.annualInflationRate - inflationDelta)}; delta only)`,
+                base.projectedPaise,
+                variedInflationTargetPaise(
+                    validated.targetAmountPaise,
+                    options.annualInflationRate,
+                    options.annualInflationRate - inflationDelta,
+                    months,
+                ),
+            ),
+        );
+    } else {
+        omittedScenarios.push(
+            `Inflation -${(inflationDelta * 100).toFixed(2)}pp omitted: it would be ` +
+                `${formatDeltaPercent(options.annualInflationRate - inflationDelta)} (below 0%); ` +
+                'it was not clamped to 0%.',
+        );
+    }
     return {
         scenarios,
         onTrackCount: scenarios.filter((item) => item.isOnTrack).length,
         scenarioCount: scenarios.length,
+        assumptions: {
+            expectedAnnualReturn,
+            annualInflationRate: options.annualInflationRate,
+            returnDelta,
+            contributionDelta,
+            inflationDelta,
+        },
+        omittedScenarios,
+        disclosure:
+            'One assumption varied at a time around the stated base; rows are not ' +
+            'adverse/best-case bounds, a combined stress, or probabilities. Inflation ' +
+            'rows move the nominal target by the delta only (base inflation is treated ' +
+            'as already embedded in the target). ' +
+            (omittedScenarios.length === 0
+                ? 'No variation was omitted. '
+                : `Omitted, not clamped: ${omittedScenarios.join(' ')} ` +
+                  'onTrackCount/scenarioCount count only the evaluated rows, so the ' +
+                  'denominator excludes the omitted variation(s). ') +
+            'Simulation under stated assumptions, not a forecast or guarantee.',
     };
 }
 

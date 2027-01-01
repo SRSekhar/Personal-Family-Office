@@ -21,6 +21,17 @@
  * - further stop requests after shutdown completed are no-ops, so
  *   shutdown is idempotent.
  *
+ * When `signalTarget` is given (the CLI passes `process`), SIGINT and
+ * SIGTERM handlers are installed on it and removed again — exactly
+ * the handlers installed here, and only once — when the server
+ * closes or shutdown completes, whichever comes first. Leaving them
+ * installed after close would swallow a later Ctrl+C/SIGTERM meant
+ * for whatever the process does next, because `stop()` is a no-op
+ * once shutdown is done. Removal is deliberately not done on the
+ * first signal: the second signal must still reach `stop()` so it
+ * can force the drain instead of falling through to an abrupt
+ * default kill.
+ *
  * Forcing is reported through `onForced` (never silent): a forced
  * drain means in-flight requests were cut, which the operator must
  * be able to distinguish from a clean stop.
@@ -40,9 +51,32 @@ export function createGracefulShutdown(server, options = {}) {
     }
     const onDrained = typeof options.onDrained === 'function' ? options.onDrained : () => {};
     const onForced = typeof options.onForced === 'function' ? options.onForced : () => {};
+    const signalTarget = options.signalTarget ?? null;
+    if (signalTarget !== null
+        && (typeof signalTarget.on !== 'function' || typeof signalTarget.removeListener !== 'function')) {
+        throw new TypeError('signalTarget must be an event emitter with on() and removeListener() methods.');
+    }
 
     let state = 'running'; // running -> draining -> forced -> done
     let drainTimer = null;
+    let signalHandlersInstalled = false;
+
+    // A wrapper unique to this installation, so removal takes out
+    // exactly the handler installed here and never another listener
+    // (including a later registration of `stop` itself).
+    function handleSignal() {
+        stop();
+    }
+
+    function removeSignalHandlers() {
+        if (!signalHandlersInstalled) return;
+        signalHandlersInstalled = false;
+        signalTarget.removeListener('SIGINT', handleSignal);
+        signalTarget.removeListener('SIGTERM', handleSignal);
+        if (typeof server.removeListener === 'function') {
+            server.removeListener('close', removeSignalHandlers);
+        }
+    }
 
     function forceClose(reason) {
         if (state === 'done' || state === 'forced') return;
@@ -69,13 +103,27 @@ export function createGracefulShutdown(server, options = {}) {
             if (drainTimer !== null) clearTimeout(drainTimer);
             const wasForced = state === 'forced';
             state = 'done';
+            // Shutdown is complete (clean or forced): a later signal
+            // must reach the process default action or other
+            // handlers, not this finished shutdown.
+            removeSignalHandlers();
             if (!wasForced) onDrained();
         });
         if (typeof server.closeIdleConnections === 'function') server.closeIdleConnections();
     }
 
+    if (signalTarget !== null) {
+        signalHandlersInstalled = true;
+        signalTarget.on('SIGINT', handleSignal);
+        signalTarget.on('SIGTERM', handleSignal);
+        // A close that bypasses stop() (external server.close())
+        // must not leave the handlers behind either.
+        if (typeof server.once === 'function') server.once('close', removeSignalHandlers);
+    }
+
     return Object.freeze({
         stop,
+        removeSignalHandlers,
         get state() { return state; },
     });
 }

@@ -11,6 +11,7 @@
 export * from './common/Currency.js';
 export * from './common/Money.js';
 export * from './common/Percentage.js';
+export * from './common/FigureProvenance.js';
 
 export * from './assets/Asset.js';
 export * from './assets/AssetType.js';

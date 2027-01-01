@@ -5256,9 +5256,16 @@ window.addEventListener('hashchange', syncActiveNavigation);
 // Mobile navigation disclosure (A01-C10-01): at <=680px the toggle
 // shows/hides the existing primary anchor list. Selecting a
 // destination (including dynamically injected items, via delegation)
-// closes it and returns focus to the toggle; Escape does the same.
-// Above 680px the toggle is hidden and the nav is always visible, so
-// any open state is reset when the viewport crosses the breakpoint.
+// closes it and returns focus to the toggle, because the selected
+// link itself becomes hidden. Escape does the same, but only when
+// focus is on the toggle or inside the disclosed list: a document-
+// wide Escape handler would steal focus from unrelated controls
+// (and from an open modal dialog, which owns Escape) merely
+// because the disclosure happens to be open. Above 680px the
+// toggle is hidden and the nav is always visible, so any open
+// state is reset when the viewport crosses the breakpoint, and
+// focus is moved off whichever control the crossing hides instead
+// of being dropped to <body>.
 const mobileNavToggle = document.querySelector('#mobile-nav-toggle');
 const primaryNavigation = document.querySelector('#primary-navigation');
 const mobileNavQuery = window.matchMedia('(max-width: 680px)');
@@ -5270,18 +5277,86 @@ mobileNavToggle?.addEventListener('click', () => {
     setMobileNavigationOpen(mobileNavToggle.getAttribute('aria-expanded') !== 'true');
 });
 primaryNavigation?.addEventListener('click', (event) => {
-    if (!mobileNavQuery.matches || !event.target.closest('a')) return;
+    if (!mobileNavQuery.matches
+        || mobileNavToggle?.getAttribute('aria-expanded') !== 'true'
+        || !event.target.closest?.('a')) return;
     setMobileNavigationOpen(false);
-    mobileNavToggle?.focus();
+    // The anchor's default fragment navigation runs after this
+    // handler and resets focus to <body> (the destination section
+    // is not focusable), so focusing the toggle synchronously here
+    // is undone by the navigation itself (CI journey step 1M timed
+    // out waiting for toggle focus). Defer until after navigation;
+    // preventScroll keeps the destination section in view instead
+    // of scrolling back to the toggle. Skip the rescue if the
+    // disclosure was reopened, the viewport crossed to desktop
+    // (toggle hidden; the crossing handler rescues focus), or the
+    // user has already moved focus somewhere deliberate.
+    requestAnimationFrame(() => {
+        const active = document.activeElement;
+        if (!mobileNavQuery.matches
+            || mobileNavToggle?.getAttribute('aria-expanded') === 'true'
+            || (active !== document.body
+                && !primaryNavigation?.contains(active))) return;
+        mobileNavToggle?.focus({ preventScroll: true });
+    });
 });
 document.addEventListener('keydown', (event) => {
-    if (event.key !== 'Escape' || !mobileNavQuery.matches
+    if (event.key !== 'Escape' || event.defaultPrevented || !mobileNavQuery.matches
         || mobileNavToggle?.getAttribute('aria-expanded') !== 'true') return;
+    if (document.querySelector('dialog[open]')) return;
+    const active = document.activeElement;
+    if (active !== mobileNavToggle && !primaryNavigation?.contains(active)) return;
     setMobileNavigationOpen(false);
     mobileNavToggle?.focus();
 });
+// The browser may drop focus to <body> when the crossing hides the
+// focused control, before the matchMedia change event fires, so the
+// rescue below keys on the last control focused inside the
+// disclosure, not only on document.activeElement at event time.
+let lastMobileNavFocus = null;
+document.addEventListener('focusin', (event) => {
+    lastMobileNavFocus = (event.target === mobileNavToggle
+        || primaryNavigation?.contains(event.target)) ? event.target : null;
+});
+// Clicking a non-focusable area outside the disclosure drops focus
+// to <body> without a focusin, which would leave a stale rescue
+// target for a later crossing to steal focus to. A pointerdown
+// outside the disclosure means the user has moved on, so forget
+// the recorded control. (focusout cannot distinguish that click
+// from the browser dropping focus when a crossing hides the
+// focused control, so it must not clear the record.)
+document.addEventListener('pointerdown', (event) => {
+    if (event.target !== mobileNavToggle
+        && !primaryNavigation?.contains(event.target)) {
+        lastMobileNavFocus = null;
+    }
+});
 mobileNavQuery.addEventListener('change', (event) => {
-    if (!event.matches) setMobileNavigationOpen(false);
+    const focusDropped = document.activeElement === document.body;
+    const active = focusDropped
+        ? lastMobileNavFocus : document.activeElement;
+    setMobileNavigationOpen(false);
+    if (!event.matches) {
+        // Crossing to desktop hides the toggle; keep focus in the
+        // now always-visible nav, on the current destination.
+        if (active === mobileNavToggle) {
+            (primaryNavigation?.querySelector('[aria-current="page"]')
+                ?? primaryNavigation?.querySelector('a'))?.focus();
+        }
+    } else if (primaryNavigation?.contains(active)) {
+        // Crossing to mobile hides the (closed) nav list; a link
+        // inside it must not keep focus while display:none.
+        mobileNavToggle?.focus();
+    }
+    // Consume a dropped-focus record that did not move focus, so a
+    // later crossing cannot rescue to a control the user left long
+    // ago. When the rescue did move focus, its focusin has already
+    // recorded the new control (toggle or current destination),
+    // which the next crossing may still need; when focus never
+    // dropped, the record still describes the focused control.
+    if (focusDropped && lastMobileNavFocus === active) {
+        lastMobileNavFocus = null;
+    }
 });
 window.addEventListener('pfo:cashflow-updated', () => { renderFinancialHealth(); scheduleDatabaseAutoSave(); });
 // Server-backed workspaces (ledger import sessions, reconciliation

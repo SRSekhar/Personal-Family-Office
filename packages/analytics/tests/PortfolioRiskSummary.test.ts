@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { summarizePortfolioRisk, type PortfolioRiskHolding } from '../src/PortfolioRiskSummary.js';
+import {
+    preferredSectorLabel,
+    sectorIdentity,
+    summarizePortfolioRisk,
+    type PortfolioRiskHolding,
+} from '../src/PortfolioRiskSummary.js';
 
 // Synthetic fixture, paise. Total valued = 1,000,000 (₹10,000).
 const holdings: PortfolioRiskHolding[] = [
@@ -121,6 +126,22 @@ describe('summarizePortfolioRisk', () => {
                 { key: 'Energy', valueMinorUnits: 500, share: 0.5 },
             ]);
             expect(summary.warnings.filter((warning) => warning.code === 'sector')).toHaveLength(2);
+        }
+        // Grouping/display canonicalisation never rewrites the
+        // supplied historical labels (WP30-02).
+        expect(sample.map((holding) => holding.sector)).toEqual(['Banking', '  banking ', 'Energy']);
+    });
+
+    it('rejects non-string sector input gracefully (WP30-02)', () => {
+        for (const sector of [42, null, true, {}, []]) {
+            expect(() => sectorIdentity(sector as unknown as string))
+                .toThrow(new TypeError('Sector must be a non-empty string.'));
+            expect(() => preferredSectorLabel('Banking', sector as unknown as string))
+                .toThrow(new TypeError('Sector must be a non-empty string.'));
+            expect(() => summarizePortfolioRisk({ holdings: [{
+                ...(holdings[0] as PortfolioRiskHolding),
+                sector: sector as unknown as string,
+            }] })).toThrow(/sector must be a non-empty string when supplied/);
         }
     });
 
