@@ -56,6 +56,33 @@ export type {
     FireMonteCarloResult,
 } from './FireSimulator.js';
 
+export {
+    MAX_SCENARIO_LAB_CHANGES_PER_SCENARIO,
+    MAX_SCENARIO_LAB_SCENARIOS,
+    SCENARIO_LAB_DISCLAIMER,
+    applyScenarioLabChanges,
+    compareScenarioLabScenarios,
+} from './ScenarioLab.js';
+export type {
+    ScenarioLabAssumptionChange,
+    ScenarioLabCashflowSummary,
+    ScenarioLabChange,
+    ScenarioLabColumn,
+    ScenarioLabContributionChange,
+    ScenarioLabDelta,
+    ScenarioLabFireColumn,
+    ScenarioLabFireSummary,
+    ScenarioLabIncomeInterruptionChange,
+    ScenarioLabLoanColumn,
+    ScenarioLabLoanPrepaymentVsInvestChange,
+    ScenarioLabMajorExpenseChange,
+    ScenarioLabRequest,
+    ScenarioLabResult,
+    ScenarioLabRetirementAgeChange,
+    ScenarioLabScenario,
+    ScenarioLabUnchangedChange,
+} from './ScenarioLab.js';
+
 export { calculateXirr } from './Xirr.js';
 export { analyzeInvestmentPerformanceMath } from './InvestmentPerformanceMath.js';
 export type {
