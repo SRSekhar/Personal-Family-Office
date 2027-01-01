@@ -185,3 +185,30 @@ export type {
     MonthlyReportRiskDetail,
     MonthlyReportRiskPolicy,
 } from './MonthlyFamilyOfficeReport.js';
+
+export {
+    createReconciliationViewModel,
+    parseReconciliationViewModel,
+    serializeReconciliationViewModel,
+    validateReconciliationViewModel,
+} from './ReconciliationViewModel.js';
+export type {
+    DuplicateCandidate,
+    DuplicateCandidateOrigin,
+    ReconciliationCashRow,
+    ReconciliationCashRowStatus,
+    ReconciliationConfidence,
+    ReconciliationHoldingRow,
+    ReconciliationHoldingRowStatus,
+    ReconciliationMatchedPair,
+    ReconciliationProvenanceInput,
+    ReconciliationProvenanceLabel,
+    ReconciliationProvenanceSourceKind,
+    ReconciliationSectionStatus,
+    ReconciliationViewFinding,
+    ReconciliationViewModel,
+    ReconciliationViewModelInput,
+    ReconciliationViewStatus,
+    ReconciliationViewSummary,
+    StatementSectionStatus,
+} from './ReconciliationViewModel.js';
