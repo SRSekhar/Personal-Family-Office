@@ -39,3 +39,36 @@ Local, deterministic automation for PFO OS (Mission R Day 8).
   injected delivery adapter; otherwise alerts stay local records.
   `createAutomationRouteHandler` is the server-route-ready adapter
   (`/api/v1/automation/...`) for the dashboard server to mount.
+- **In-process timer** (`in-process-timer.ts`, WP30-17 ruling B) —
+  while the host process runs, an allowlist-scoped scheduler tick
+  every exactly 3,600s (cadence is ruled, not configurable; first
+  tick at start + 1h, no start-up burst). Only the five safe local
+  templates may auto-run: `data-freshness-check`,
+  `snapshot-capture-prompt` (prompt record only — no snapshot is
+  captured), `backup-verification` (non-destructive; never deletes
+  or rotates), `reconciliation-report`, and `renewal-lookahead`
+  (owner-entered `lookaheadWindowDays`; local report only). Jobs of
+  any other kind, jobs carrying external-notification consent, and
+  jobs missing a required owner-entered input are refused at
+  definition (`defineAllowlistedTimerJob`) and again at every tick
+  (legacy jobs are listed in `status().refusedJobs` with reasons,
+  never auto-run). Manual tick/run-now are unchanged. Pause/resume/
+  stop are owner controls; jobs due while the timer was off/paused
+  are reported once per job in `status().missedReports`, then each
+  job's own misfire policy applies — no catch-up burst. Overlap is
+  guarded in the timer and by the scheduler's dispatch conflict
+  (17-0 serialisation); one server process per automation store —
+  cross-process tick safety is not claimed.
+
+    Opt-in host wiring (WP30-17-B, sequenced behind the `serve.mjs`
+    owner slice; not wired in this package slice): construct
+    `createAutomationTimer({ automation })` over the server's existing
+    durable automation instance, `start()` after listen, `stop()` on
+    graceful shutdown (the interval handle is also `unref`ed), update
+    the startup banner to state the 1h cadence + allowlist +
+    one-server assumption, and surface `status()` (last/next tick,
+    missed, refused, dead-letter via the existing route) in the
+    review desk with pause/resume. The renewal-lookahead observation
+    provider must derive events from the obligations calendar and the
+    local (IST) calendar date; until it exists the builtin handler
+    reports honest `evidence-missing`, never a fabricated pass.
