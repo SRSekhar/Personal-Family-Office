@@ -25,13 +25,35 @@ for that wiring; it does not claim any UI exists.
   reason. It stays in the contents and renders an explicit unavailable
   panel — never omitted, never zero-filled.
 - Pack disclosures are mandatory; a pack without them is refused.
-- Section HTML is reduced to body content, scripts/handlers/script
-  URLs are stripped, `id`s and fragment links are namespaced per
-  section, and headings are demoted so the pack outline stays valid.
-- Responsive screen CSS (fluid layout, table scrolling, 680px/400px
-  breakpoints covering 320/375px widths) and A4 print CSS (`@page`
-  margins and page counter, section page breaks, repeated table
-  headers, intact rows) in `PRINT_REPORT_PACK_CSS`.
+- Section HTML is reduced to body content and passed through an
+  allowlist tokenizer: active elements, every `on*` handler (including
+  slash-separated `<svg/onload=…>`), entity-encoded or control-split
+  script schemes (`java&#115;cript:`, `jav&#x09;ascript:`),
+  `xlink:href`, remote `src`/`href`/`action`/`srcset`/`ping` targets
+  and unsafe inline styles are stripped, so the pack is script-free
+  and loads no remote assets. Only `#fragment` links and
+  `data:image/…;base64` raster images survive; inline styles survive
+  only as inert presentation declarations. Stored packs are
+  re-validated against exactly the same rules. `id`s (quoted or
+  unquoted) and every in-section reference to them (`href="#…"`,
+  `for`, `headers`, `aria-labelledby`/`aria-describedby`/…) are
+  namespaced per section, and headings are demoted so the pack
+  outline stays valid. Unknown pack/section fields are refused.
+- The manifest carries the pack disclosures plus each section's
+  source label, as-of date (`null` when not supplied — a section
+  without one prints "As of: not supplied", never a silent gap),
+  disclosures and unavailable reason, so a manifest circulated alone
+  never carries labels without disclosures. The cover prints
+  `generatedAt` in IST and as the unambiguous UTC ISO timestamp.
+- Responsive screen CSS (fluid layout, media capped at container
+  width, preformatted/table scrolling, 680px/400px breakpoints
+  covering 320/375px widths) and A4 print CSS (`@page` margins and
+  page counter, section page breaks, repeated table headers, intact
+  rows) in `PRINT_REPORT_PACK_CSS`. The CSS rules are not yet a
+  rendered 320px proof; the browser journey below remains required
+  before claiming one. Pack chrome colours are hard-coded hexes that
+  pass WCAG AA as shipped; adopting the WP30-05 design tokens for
+  print is queued with that slice.
 
 ## Wiring checklist (follow-up slice, after #672/#678 land)
 
@@ -41,8 +63,12 @@ for that wiring; it does not claim any UI exists.
    reconciliation, …), render each through its existing renderer, and
    pass `html: null` plus the reason for any report whose inputs are
    missing — do not substitute an empty or zeroed report.
-3. State each section's data label from its provenance; demo/fixture
-   data must print as demo/fixture.
+3. State each section's data label from its provenance — this is a
+   merge gate for the wiring PR: the label must be derived from
+   source provenance, never free choice, and demo/fixture data must
+   print as demo/fixture. Supply each section's as-of date from its
+   source; do not let a section print "As of: not supplied" when the
+   source knows its date.
 4. Open the pack in a print window the same way `printFinancialReport`
    does today, and keep the disclosures with the figures — the pack
    must not be exportable without them.
