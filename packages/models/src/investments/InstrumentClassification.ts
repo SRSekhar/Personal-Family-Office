@@ -53,10 +53,12 @@ export interface InstrumentClassification {
     readonly instrumentId: string;
     readonly assetClass?: InstrumentAssetClass;
     /**
-     * Free-text sector label, normalised (trimmed, single-spaced); no
-     * taxonomy is invented. Sector identity is case-folded (see
-     * canonicalSectorIdentity): spelling variants of one sector are
-     * one sector everywhere, never separate exposures.
+     * Free-text sector label, preserved exactly as recorded; no
+     * taxonomy is invented and validation never rewrites the
+     * historical spelling. Sector identity is case-folded (see
+     * canonicalSectorIdentity) for comparison and grouping only:
+     * spelling variants of one sector are one sector everywhere,
+     * never separate exposures, but each record keeps its own label.
      */
     readonly sector?: string;
     readonly capBand?: InstrumentCapBand;
@@ -138,24 +140,37 @@ function requireTimestamp(value: unknown, label: string): string {
     return value;
 }
 
+function requireSectorLabel(label: unknown): string {
+    if (typeof label !== 'string' || label.trim() === '') {
+        throw new TypeError('Sector must be a non-empty string.');
+    }
+    return label;
+}
+
 /**
  * Canonical sector identity: trimmed, single-spaced and case-folded.
  * 'Banking', ' banking ' and 'BANKING' are the same sector for
- * classification, grouping and allocation targets; only the display
- * spelling is retained (one deterministic spelling per identity in a
- * validated collection), so a capitalisation difference can never
- * split concentration or evade a guardrail/target (A01-C04-03).
+ * classification, grouping and allocation targets, so a
+ * capitalisation difference can never split concentration or evade
+ * a guardrail/target (A01-C04-03). The identity is for comparison
+ * and grouping only: it is never written back over a recorded
+ * label, so historical classification spelling survives validation
+ * and persistence exactly as recorded (WP30-02).
  */
 export function canonicalSectorIdentity(label: string): string {
-    return label.trim().replace(/\s+/gu, ' ').toLowerCase();
+    return requireSectorLabel(label).trim().replace(/\s+/gu, ' ').toLowerCase();
 }
 
 /**
  * Deterministic display spelling for one sector identity: a
  * mixed-case spelling ('Banking') wins over all-upper/all-lower
  * variants, then lexicographic order — independent of input order.
+ * Aggregation/display use only; the chosen spelling is never
+ * persisted back over any recorded label.
  */
 export function preferredSectorLabel(a: string, b: string): string {
+    requireSectorLabel(a);
+    requireSectorLabel(b);
     const mixed = (label: string): boolean =>
         /\p{Lu}/u.test(label) && /\p{Ll}/u.test(label);
     if (mixed(a) !== mixed(b)) {return mixed(a) ? a : b;}
@@ -184,9 +199,15 @@ export function validateInstrumentClassification(
         throw new RangeError(`Classification references unknown instrument "${instrumentId}".`);
     }
     const assetClass = optionalEnum(record['assetClass'], INSTRUMENT_ASSET_CLASSES, 'Asset class');
-    const sectorRaw = optionalText(record['sector'], 'Sector');
-    const sector = sectorRaw === undefined ? undefined : sectorRaw.replace(/\s+/g, ' ');
-    if (sector !== undefined && sector.length > 100) {throw new RangeError('Sector must be at most 100 characters.');}
+    // Preserve the recorded sector label exactly (WP30-02): reject
+    // non-string/blank input gracefully, and keep the historical
+    // 100-character acceptance rule on the trimmed, single-spaced
+    // form, but never return a rewritten spelling for persistence.
+    const sector = record['sector'] === undefined ? undefined : requireSectorLabel(record['sector']);
+    if (sector !== undefined
+        && sector.trim().replace(/\s+/gu, ' ').length > 100) {
+        throw new RangeError('Sector must be at most 100 characters.');
+    }
     const capBand = optionalEnum(record['capBand'], INSTRUMENT_CAP_BANDS, 'Cap band');
     const fundCategory = optionalEnum(record['fundCategory'], INSTRUMENT_FUND_CATEGORIES, 'Fund category');
     const geography = optionalEnum(record['geography'], INSTRUMENT_GEOGRAPHIES, 'Geography');
@@ -246,29 +267,14 @@ export function validateInstrumentClassifications(
         }
         snapshots.add(snapshot);
     }
-    // Canonicalise sector spelling variants to one deterministic
-    // display label per case-folded identity, so a validated
-    // collection can never carry two spellings of one sector into
-    // grouping or target matching. The explicit missing-sector
-    // marker keeps its recorded spelling (identity checks treat any
-    // spelling as missing). Provenance and bitemporal fields are
-    // unchanged.
-    const sectorLabels = new Map<string, string>();
-    for (const item of validated) {
-        if (item.sector === undefined) {continue;}
-        const identity = canonicalSectorIdentity(item.sector);
-        if (identity === 'unclassified') {continue;}
-        const prior = sectorLabels.get(identity);
-        sectorLabels.set(
-            identity,
-            prior === undefined ? item.sector : preferredSectorLabel(prior, item.sector),
-        );
-    }
-    return validated.map((item) => {
-        if (item.sector === undefined) {return item;}
-        const label = sectorLabels.get(canonicalSectorIdentity(item.sector));
-        return label === undefined ? item : { ...item, sector: label };
-    });
+    // Sector spelling variants are deliberately NOT canonicalised
+    // here (WP30-02): each record keeps its recorded label exactly,
+    // including the explicit missing-sector marker, so validation
+    // can never silently relabel history before persistence.
+    // Grouping, concentration and target matching compare sectors
+    // by canonicalSectorIdentity and choose one deterministic
+    // display spelling at aggregation time only.
+    return validated;
 }
 
 /**

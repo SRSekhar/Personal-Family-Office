@@ -457,6 +457,22 @@ function requireOptionalNonEmptyString(value: unknown, label: string): string | 
     return requireNonEmptyString(value, label);
 }
 
+/**
+ * Sector labels are preserved exactly as supplied (WP30-02):
+ * canonical identity is used for grouping/concentration only, and
+ * validation must not rewrite the recorded spelling. Non-string or
+ * blank input is rejected in this module's existing error style.
+ */
+function requireOptionalSectorLabel(value: unknown, label: string): string | undefined {
+    if (value === undefined) {
+        return undefined;
+    }
+    if (typeof value !== 'string' || value.trim() === '') {
+        throw new RangeError(`${label} must be a non-empty string.`);
+    }
+    return value;
+}
+
 function requireOptionalBoolean(value: unknown, label: string): boolean | undefined {
     if (value === undefined) {
         return undefined;
@@ -626,7 +642,7 @@ function validateHolding(raw: unknown, index: number): ValidatedHolding {
         `${label} instrumentName`,
     );
     const assetClass = requireOptionalNonEmptyString(raw['assetClass'], `${label} assetClass`);
-    const sector = requireOptionalNonEmptyString(raw['sector'], `${label} sector`);
+    const sector = requireOptionalSectorLabel(raw['sector'], `${label} sector`);
     const sectorNotApplicable = requireOptionalBoolean(
         raw['sectorNotApplicable'],
         `${label} sectorNotApplicable`,

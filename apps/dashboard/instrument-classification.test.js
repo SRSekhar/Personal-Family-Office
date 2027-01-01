@@ -27,7 +27,7 @@ describe('dashboard instrument classification mirror', () => {
         ], { instruments })).toThrow(/unknown instrument/);
     });
 
-    it('canonicalises sector variants to one identity and label (A01-C04-03)', () => {
+    it('groups sector variants under one identity without relabelling records (A01-C04-03, WP30-02)', () => {
         expect(canonicalSectorIdentity('  Private   Banking ')).toBe('private banking');
         const records = validateInstrumentClassifications([
             { id: 'c1', instrumentId: 'eq-1', sector: 'banking', provenance: 'user-entered',
@@ -35,7 +35,25 @@ describe('dashboard instrument classification mirror', () => {
             { id: 'c2', instrumentId: 'fund-1', sector: ' Banking ', provenance: 'user-entered',
                 effectiveFrom: '2026-01-01', recordedAt: '2026-01-02T00:00:00.000Z' },
         ], { instruments });
-        expect(records.map((record) => record.sector)).toEqual(['Banking', 'Banking']);
+        // Canonical identity groups them; recorded labels are exact.
+        expect(records.map((record) => record.sector)).toEqual(['banking', ' Banking ']);
+        expect(canonicalSectorIdentity(records[0].sector)).toBe(canonicalSectorIdentity(records[1].sector));
+        expect(resolveInstrumentClassification(records, 'eq-1', '2026-06-01').sector.value).toBe('banking');
+        // Save/reload (JSON) + revalidation is a fixed point.
+        const reloaded = validateInstrumentClassifications(
+            JSON.parse(JSON.stringify(records)), { instruments });
+        expect(reloaded).toEqual(records);
+    });
+
+    it('rejects non-string sector input gracefully (WP30-02)', () => {
+        for (const sector of [42, null, true, {}, []]) {
+            expect(() => validateInstrumentClassifications([
+                { id: 'c1', instrumentId: 'eq-1', sector, provenance: 'user-entered',
+                    effectiveFrom: '2026-01-01', recordedAt: '2026-01-02T00:00:00.000Z' },
+            ], { instruments })).toThrow(new TypeError('Sector must be a non-empty string.'));
+            expect(() => canonicalSectorIdentity(sector))
+                .toThrow(new TypeError('Sector must be a non-empty string.'));
+        }
     });
 
     it('uses an explicit missing-sector update only from its recorded cutoff', () => {
@@ -86,13 +104,24 @@ describe('instrument classifications in backup/restore', () => {
         expect(absent.includesInstrumentClassifications).toBeUndefined();
         const withClassifications = payload();
         withClassifications.instrumentClassifications = [
-            { id: 'c1', instrumentId: 'eq-1', assetClass: 'equity', sector: 'Banking', capBand: 'large',
+            { id: 'c1', instrumentId: 'eq-1', assetClass: 'equity', sector: '  BANKING ', capBand: 'large',
+                provenance: 'user-entered', effectiveFrom: '2020-01-01', recordedAt: '2020-01-02T00:00:00.000Z' },
+            { id: 'c2', instrumentId: 'eq-1', sector: 'Banking',
                 provenance: 'user-entered', effectiveFrom: '2026-01-01', recordedAt: '2026-01-02T00:00:00.000Z' },
         ];
         const validated = validateBackupPayload(withClassifications, 'INR');
         expect(validated.includesInstrumentClassifications).toBe(true);
-        expect(validated.instrumentClassifications).toHaveLength(1);
-        expect(summarizeValidatedBackup(validated).instrumentClassificationCount).toBe(1);
+        expect(validated.instrumentClassifications).toHaveLength(2);
+        // Historical sector spelling survives backup validation and a
+        // JSON save/reload + revalidation cycle exactly (WP30-02).
+        expect(validated.instrumentClassifications.map((record) => record.sector))
+            .toEqual(['  BANKING ', 'Banking']);
+        const reloadedPayload = payload();
+        reloadedPayload.instrumentClassifications = JSON.parse(
+            JSON.stringify(validated.instrumentClassifications));
+        expect(validateBackupPayload(reloadedPayload, 'INR').instrumentClassifications
+            .map((record) => record.sector)).toEqual(['  BANKING ', 'Banking']);
+        expect(summarizeValidatedBackup(validated).instrumentClassificationCount).toBe(2);
     });
 
     it('refuses classifications referencing instruments absent from the backup', () => {

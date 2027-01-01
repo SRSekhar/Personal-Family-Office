@@ -188,6 +188,40 @@ describe('classification-grouped allocation (C→K consumption)', () => {
             { sector: 'Energy' }, { sector: 'Unclassified' }, { sector: undefined }, {},
         ])).toEqual(['Banking', 'Energy']);
         expect(sectorTargetOptions([])).toEqual([]);
+        expect(() => sectorTargetOptions([{ sector: 42 }]))
+            .toThrow(new TypeError('Sector must be a non-empty string.'));
+    });
+
+    it('preserves recorded sector target keys exactly while matching canonically (WP30-02)', () => {
+        const sectorPolicy = policy({ groupBy: 'sector', targets: [
+            { key: '  Private   Banking ', weightPercent: 70 },
+            { key: 'unclassified', weightPercent: 30 },
+        ] });
+        const validated = validateInvestmentAllocationPolicy(sectorPolicy, { accounts, instruments });
+        expect(validated.targets[0].key).toBe('  Private   Banking ');
+        // Save/reload + revalidation keeps the historical key exact.
+        expect(validateInvestmentAllocationPolicy(
+            JSON.parse(JSON.stringify(validated)), { accounts, instruments }).targets[0].key)
+            .toBe('  Private   Banking ');
+        const aliases = [
+            { ...classifications[0], sector: 'private banking' },
+            { ...classifications[0], id: 'c3', instrumentId: 'equity-2', sector: 'PRIVATE BANKING' },
+        ];
+        const result = analyzeInvestmentAllocation({ positions, instruments, accounts, asOfDate,
+            classifications: aliases, policy: sectorPolicy });
+        expect(result.rows.find((row) => row.key === 'Private Banking')).toMatchObject({
+            actualValue: 70000, targetWeightPercent: 70, driftValue: 0,
+        });
+        // Drill-down keeps each recorded classification label exact.
+        expect(result.rows.find((row) => row.key === 'Private Banking').holdings
+            .map((holding) => holding.classification.sector.value).sort())
+            .toEqual(['PRIVATE BANKING', 'private banking']);
+        for (const key of [42, null, true, {}, []]) {
+            expect(() => validateInvestmentAllocationPolicy(
+                policy({ groupBy: 'sector', targets: [{ key, weightPercent: 100 }] }),
+                { accounts, instruments }))
+                .toThrow(new TypeError('Allocation target key must be a non-empty string.'));
+        }
     });
 
     it('keeps the literal missing sector in agreement with allocation coverage and drill-down', () => {

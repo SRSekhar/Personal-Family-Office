@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
     buildBulkInstrumentClassifications,
     canonicalSectorIdentity,
+    preferredSectorLabel,
     resolveInstrumentClassification,
     validateInstrumentClassification,
     validateInstrumentClassifications,
@@ -15,9 +16,9 @@ const base = {
 };
 
 describe('instrument classification master', () => {
-    it('validates and normalises a record', () => {
+    it('validates a record and preserves the recorded sector label exactly (WP30-02)', () => {
         const record = validateInstrumentClassification(base, { instrumentIds: new Set(['inst-equity']) });
-        expect(record.sector).toBe('Financial Services');
+        expect(record.sector).toBe('  Financial   Services ');
         expect(record.assetClass).toBe('equity');
     });
 
@@ -51,7 +52,7 @@ describe('instrument classification master', () => {
                 effectiveFrom: '2026-06-01', recordedAt: '2026-07-01T00:00:00.000Z' },
         ]);
         const before = resolveInstrumentClassification(records, 'inst-equity', '2026-03-01');
-        expect(before.sector?.value).toBe('Financial Services');
+        expect(before.sector?.value).toBe('  Financial   Services ');
         expect(before.missingDimensions).toEqual(['fundCategory']);
         const after = resolveInstrumentClassification(records, 'inst-equity', '2026-08-01');
         expect(after.sector?.value).toBe('Private Banks');
@@ -74,11 +75,11 @@ describe('instrument classification master', () => {
         expect(current.missingDimensions).toContain('sector');
         expect(current.assetClass?.value).toBe('equity');
         expect(resolveInstrumentClassification(records, 'inst-equity', '2026-08-01',
-            { recordedAtCutoff: '2026-06-15T00:00:00.000Z' }).sector?.value).toBe('Financial Services');
+            { recordedAtCutoff: '2026-06-15T00:00:00.000Z' }).sector?.value).toBe('  Financial   Services ');
         expect(records.find((record) => record.id === 'cls-2')?.sector).toBe('Unclassified');
     });
 
-    it('canonicalises sector case/whitespace variants to one identity and label (A01-C04-03)', () => {
+    it('groups sector case/whitespace variants under one identity without relabelling records (A01-C04-03, WP30-02)', () => {
         expect(canonicalSectorIdentity('  Private   Banking ')).toBe('private banking');
         expect(canonicalSectorIdentity('BANKING')).toBe(canonicalSectorIdentity(' banking '));
         const records = validateInstrumentClassifications([
@@ -89,10 +90,48 @@ describe('instrument classification master', () => {
             { id: 'cls-c', instrumentId: 'inst-c', sector: 'Energy', provenance: 'user-entered',
                 effectiveFrom: '2026-01-01', recordedAt: '2026-01-02T00:00:00.000Z' },
         ]);
-        // One deterministic display label per identity; distinct
-        // sectors and provenance/bitemporal fields are untouched.
-        expect(records.map((record) => record.sector)).toEqual(['Banking', 'Banking', 'Energy']);
-        expect(resolveInstrumentClassification(records, 'inst-a', '2026-06-01').sector?.value).toBe('Banking');
+        // One canonical identity for grouping, but every historical
+        // label survives validation exactly as recorded; resolution
+        // returns the record's own spelling, not a preferred one.
+        expect(records.map((record) => record.sector)).toEqual(['banking', ' Banking ', 'Energy']);
+        expect(new Set(records.slice(0, 2).map((record) => canonicalSectorIdentity(record.sector as string))).size).toBe(1);
+        expect(resolveInstrumentClassification(records, 'inst-a', '2026-06-01').sector?.value).toBe('banking');
+        expect(resolveInstrumentClassification(records, 'inst-b', '2026-06-01').sector?.value).toBe(' Banking ');
+    });
+
+    it('preserves historical sector labels through a save/reload round trip (WP30-02)', () => {
+        const history = [
+            { id: 'cls-old', instrumentId: 'inst-a', sector: '  BANKING ', provenance: 'imported', sourceName: 'Broker statement',
+                effectiveFrom: '2020-01-01', recordedAt: '2020-01-02T00:00:00.000Z' },
+            { id: 'cls-new', instrumentId: 'inst-a', sector: 'Banking', provenance: 'user-entered',
+                effectiveFrom: '2026-01-01', recordedAt: '2026-01-02T00:00:00.000Z' },
+        ];
+        const saved = JSON.stringify(validateInstrumentClassifications(history));
+        const reloaded = validateInstrumentClassifications(JSON.parse(saved) as unknown);
+        expect(reloaded.map((record) => record.sector)).toEqual(['  BANKING ', 'Banking']);
+        // The as-known-then historical view still shows the old spelling.
+        expect(resolveInstrumentClassification(reloaded, 'inst-a', '2021-06-01').sector?.value).toBe('  BANKING ');
+        // Re-validating the reloaded collection is a fixed point.
+        expect(validateInstrumentClassifications(reloaded)).toEqual(reloaded);
+    });
+
+    it('rejects non-string sector input gracefully in the existing error style (WP30-02)', () => {
+        for (const sector of [42, null, true, {}, []]) {
+            expect(() => validateInstrumentClassification({ ...base, sector }))
+                .toThrow(new TypeError('Sector must be a non-empty string.'));
+            expect(() => validateInstrumentClassifications([{ ...base, sector }]))
+                .toThrow(new TypeError('Sector must be a non-empty string.'));
+            expect(() => canonicalSectorIdentity(sector as unknown as string))
+                .toThrow(new TypeError('Sector must be a non-empty string.'));
+            expect(() => preferredSectorLabel(sector as unknown as string, 'Banking'))
+                .toThrow(new TypeError('Sector must be a non-empty string.'));
+        }
+        expect(() => validateInstrumentClassification({ ...base, sector: '   ' }))
+            .toThrow(new TypeError('Sector must be a non-empty string.'));
+        expect(() => buildBulkInstrumentClassifications({
+            instrumentIds: ['inst-a'], sector: 42 as unknown as string, provenance: 'user-entered',
+            effectiveFrom: '2026-01-01', recordedAt: '2026-01-02T00:00:00.000Z',
+        })).toThrow(new TypeError('Sector must be a non-empty string.'));
     });
 
     it('rejects duplicate ids and duplicate snapshots', () => {
