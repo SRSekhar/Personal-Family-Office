@@ -111,6 +111,7 @@ describe('persisted FIRE simulation records (Wave C slice 2)', () => {
         const stale = latestUsableFireRun(records, '2027-01-16T00:00:00.000Z');
         expect(stale.run).toBeNull();
         expect(stale.unavailableReason).toContain('stale');
+        expect(stale.unavailableReason).toContain('threshold pending owner ruling');
         const future = latestUsableFireRun(records, '2026-11-15T00:00:00.000Z');
         expect(future.run).toBeNull();
         expect(future.unavailableReason).toContain('after the report valuation date');
