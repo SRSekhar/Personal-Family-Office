@@ -380,6 +380,24 @@ describe('analyzeFamilyWealth', () => {
         expect(sector.sectors[0]?.holdings.map((h) => h.instrumentId).sort())
             .toEqual(['HDFCBANK', 'RELIANCE']);
         expect(sector.reconciliation.identityHolds).toBe(true);
+        // Concentration groups canonically and displays one label,
+        // while each drill-down line keeps its recorded sector
+        // spelling exactly (WP30-02).
+        expect(Object.fromEntries(
+            sector.sectors[0]?.holdings.map((h) => [h.instrumentId, h.sector]) ?? [],
+        )).toEqual({ HDFCBANK: '  banking ', RELIANCE: 'Banking' });
+    });
+
+    it('rejects non-string sector input gracefully in the existing error style (WP30-02)', () => {
+        const input = completeInput();
+        for (const sector of [42, null, true, {}, []]) {
+            expect(() => analyzeFamilyWealth({
+                ...input,
+                holdings: input.holdings.map((h) => h.instrumentId === 'RELIANCE'
+                    ? { ...h, sector: sector as unknown as string }
+                    : h),
+            })).toThrow(/sector must be a non-empty string/);
+        }
     });
 
     it('treats the unclassified sector marker as unclassified, failing closed', () => {
