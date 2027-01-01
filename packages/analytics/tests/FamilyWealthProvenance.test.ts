@@ -183,9 +183,10 @@ describe('family net-worth provenance adapter (WP30-08)', () => {
         const analysisInput = input();
         const analysis = analyzeFamilyWealth(analysisInput);
         const other = input({
-            holdings: [
-                { ...analysisInput.holdings[0]!, valueMinorUnits: 2_000_000 },
-            ],
+            holdings: analysisInput.holdings.map((holding) => ({
+                ...holding,
+                valueMinorUnits: 2_000_000,
+            })),
         });
         expect(() => annotateFamilyNetWorth(analysis, other, { recordedAt: RECORDED_AT })).toThrow(
             /does not correspond to the analysis/,

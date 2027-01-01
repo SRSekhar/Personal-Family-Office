@@ -265,17 +265,11 @@ function verifyCorrespondence(
         refuseMismatch('account id sets differ');
     }
     const family = analysis.family;
-    const sumOrNull = (
-        values: readonly (number | null)[],
-    ): number | null =>
+    const sumOrNull = (values: ReadonlyArray<number | null>): number | null =>
         values.some((value) => value === null)
             ? null
             : values.reduce<number>((sum, value) => sum + (value ?? 0), 0);
-    const checkMetric = (
-        label: string,
-        expected: number | null,
-        actual: number | null,
-    ): void => {
+    const checkMetric = (label: string, expected: number | null, actual: number | null): void => {
         if (expected !== actual) {
             refuseMismatch(
                 `${label} is ${String(actual)} in the analysis but ` +
@@ -283,8 +277,9 @@ function verifyCorrespondence(
             );
         }
     };
-    const checkValue = (label: string, expected: number, actual: number): void =>
+    const checkValue = (label: string, expected: number, actual: number): void => {
         checkMetric(label, expected, actual);
+    };
 
     checkMetric(
         'verified holdings value',
