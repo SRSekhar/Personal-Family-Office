@@ -87,3 +87,29 @@ Verified on the branch base, tests run under `TZ=Asia/Kolkata`:
    contract. CI is the journey arbiter.
 4. L2/L3 tiers, free-text notes and any external transmission
    remain separate owner rulings after share-log evidence.
+
+## Independent-review fixes (PR #690 REQUEST CHANGES)
+
+- Import recording re-validates the validation object and every
+  item against the pack (a fabricated validation is refused, never
+  recorded), and inbox ids are bound to the append-only inbox
+  occurrence, so identical items or repeat recordings at one
+  timestamp cannot duplicate an id or brick decide/import.
+- The workspace persists records before committing them to memory:
+  a storage failure leaves no phantom share-log entry and downloads
+  nothing. The share log is persisted before bytes are handed over;
+  a download failure after that is disclosed as a recorded entry,
+  not a plain failure.
+- Import freshness fails closed: if current recorded inputs are
+  unavailable or band recomputation fails, the reply is quarantined
+  with a named freshness reason instead of being accepted for
+  review on a skipped stale check.
+- Destination labels are scanned against the exact input values:
+  export consent must carry them (`exactValueTerms`, scan-only,
+  never logged; empty is refused), and the workspace retains them
+  only in controller closure memory from preview generation.
+- The redaction report is bound to the pack (tier, template,
+  packHash, included/withheld accounting, band boundaries, scan
+  checks) before its hash enters the share log; malformed
+  sensitive-terms input is a named refusal, not a TypeError.
+- Export remains disabled until 15-C shell/backup wiring.

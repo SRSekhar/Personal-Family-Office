@@ -268,6 +268,15 @@ export interface ContextPackExportConsent {
     readonly destinationLabel: string;
     readonly exportedAt: string;
     readonly sensitiveTerms?: readonly string[];
+    /**
+     * Exact input values (string form) used to generate this pack.
+     * Required, scan-only and never logged or emitted: the preview
+     * deliberately retains no exact values, so without this list the
+     * destination label could not be scanned against them and export
+     * would fail open. The host that generated the preview supplies
+     * them from the same inputs; an empty list is refused.
+     */
+    readonly exactValueTerms: readonly string[];
 }
 
 export interface ContextPackShareLogEntry {
@@ -497,10 +506,21 @@ const NEVER_LEAVES_PATTERNS: ReadonlyArray<{ readonly name: string; readonly pat
  * caller-supplied sensitive terms are checked by the caller through
  * `sensitiveTerms`, which generation populates with both.
  */
+function validateSensitiveTerms(value: unknown, label: string): string[] {
+    if (value === undefined) {
+        return [];
+    }
+    if (!Array.isArray(value) || value.some((term) => typeof term !== 'string')) {
+        throw new RangeError(`${label} must be an array of strings.`);
+    }
+    return [...(value as string[])];
+}
+
 export function scanContextPackNeverLeaves(
     text: string,
     sensitiveTerms: readonly string[] = [],
 ): readonly string[] {
+    sensitiveTerms = validateSensitiveTerms(sensitiveTerms, 'Context pack sensitiveTerms');
     const findings: string[] = [];
     for (const { name, pattern } of NEVER_LEAVES_PATTERNS) {
         if (pattern.test(text)) {
@@ -644,6 +664,14 @@ function templateFor(templateId: unknown): ContextPackTemplate {
 // Generation / preview
 // ---------------------------------------------------------------------------
 
+const CONTEXT_PACK_REDACTION_CHECKS: readonly string[] = Object.freeze([
+    'purpose scanned against never-leaves list',
+    'payload scanned against never-leaves list',
+    'distinctive exact input values absent from payload',
+    'demo/fixture fields withheld',
+    'missing fields withheld, never zero-filled',
+]);
+
 /**
  * Build an L1 pack preview from exact caller-supplied inputs. The
  * returned `previewText` is the literal payload; nothing is exported
@@ -672,12 +700,10 @@ export function createContextPackPreview(input: ContextPackGenerationInput): Con
             );
         }
     }
-    const sensitiveTerms = [...(input.sensitiveTerms ?? [])];
-    for (const term of sensitiveTerms) {
-        if (typeof term !== 'string') {
-            throw new RangeError('Context pack sensitiveTerms must be strings.');
-        }
-    }
+    const sensitiveTerms = validateSensitiveTerms(
+        input.sensitiveTerms,
+        'Context pack sensitiveTerms',
+    );
 
     const included: Array<ContextPackField & { readonly origin: FigureOriginChannel }> = [];
     const withheld: ContextPackWithheldField[] = [];
@@ -778,18 +804,17 @@ export function createContextPackPreview(input: ContextPackGenerationInput): Con
 
     // Defence in depth: the literal payload must not contain an exact
     // input value or a sensitive term, whatever path produced it.
-    // The pack hash itself is excluded: a hex digest legitimately
-    // contains long digit runs and is not household data.
-    assertNeverLeaves(
-        contextPackCanonicalJson(packWithoutHash),
-        'Context pack payload',
-        sensitiveTerms,
-    );
+    // The pack hash itself is excluded from both scans: a hex digest
+    // legitimately contains long digit runs (and could contain a
+    // distinctive exact value as a substring by chance) and is not
+    // household data.
+    const payloadWithoutHash = contextPackCanonicalJson(packWithoutHash);
+    assertNeverLeaves(payloadWithoutHash, 'Context pack payload', sensitiveTerms);
     for (const term of exactValueTerms) {
         // Short values (counts, small ratios) legitimately appear
         // inside band labels; only distinctive exact values are
         // scanned as substrings.
-        if (term.replace('-', '').length >= 6 && previewText.includes(term)) {
+        if (term.replace('-', '').length >= 6 && payloadWithoutHash.includes(term)) {
             throw new RangeError(
                 'Context pack payload contains an exact input value; refusing to generate.',
             );
@@ -809,13 +834,7 @@ export function createContextPackPreview(input: ContextPackGenerationInput): Con
         bandBoundaries: Object.freeze(bandBoundaries),
         neverLeavesScan: Object.freeze({
             passed: true as const,
-            checks: Object.freeze([
-                'purpose scanned against never-leaves list',
-                'payload scanned against never-leaves list',
-                'distinctive exact input values absent from payload',
-                'demo/fixture fields withheld',
-                'missing fields withheld, never zero-filled',
-            ]),
+            checks: CONTEXT_PACK_REDACTION_CHECKS,
         }),
     });
     return Object.freeze({ pack, previewText, redactionReport });
@@ -1055,6 +1074,146 @@ export function validateContextPackShareLog(value: unknown): readonly ContextPac
 }
 
 /**
+ * Bind a redaction report to the pack it claims to describe. The
+ * share log hashes this report as the audit record of what was
+ * withheld and why, so an unbound report (different pack, template,
+ * included/withheld sets or scan checks) must never be attestable.
+ * Returns a normalized report rebuilt from validated parts.
+ */
+function validateContextPackRedactionReport(
+    value: unknown,
+    pack: ContextPack,
+): ContextPackRedactionReport {
+    const unbound = (detail: string): RangeError =>
+        new RangeError(
+            `Redaction report is not bound to the previewed pack (${detail}); re-preview before export.`,
+        );
+    if (!isRecord(value)) {
+        throw unbound('report is not an object');
+    }
+    rejectUnknownKeys(
+        value,
+        new Set([
+            'tier',
+            'templateId',
+            'packHash',
+            'included',
+            'withheld',
+            'bandBoundaries',
+            'neverLeavesScan',
+        ]),
+        'Context pack redaction report',
+    );
+    if (value['tier'] !== CONTEXT_PACK_TIER) {
+        throw unbound('tier is not L1');
+    }
+    if (value['templateId'] !== pack.templateId) {
+        throw unbound('template does not match the pack');
+    }
+    if (value['packHash'] !== pack.packHash) {
+        throw unbound('packHash does not match the pack');
+    }
+    const template = CONTEXT_PACK_TEMPLATES[pack.templateId];
+    const definitions = new Map(template.fields.map((definition) => [definition.id, definition]));
+    if (!Array.isArray(value['included']) || value['included'].length !== pack.fields.length) {
+        throw unbound('included fields do not match the pack fields');
+    }
+    const included = value['included'].map((raw, index) => {
+        const packField = pack.fields[index];
+        if (!isRecord(raw) || packField === undefined) {
+            throw unbound('included field is not an object');
+        }
+        rejectUnknownKeys(
+            raw,
+            new Set(['id', 'label', 'band', 'origin']),
+            'Context pack redaction report included field',
+        );
+        if (
+            raw['id'] !== packField.id ||
+            raw['label'] !== packField.label ||
+            raw['band'] !== packField.band ||
+            raw['origin'] !== pack.provenance.fieldOrigins[packField.id]
+        ) {
+            throw unbound('included field disagrees with the pack or its provenance');
+        }
+        return Object.freeze({
+            id: packField.id,
+            label: packField.label,
+            band: packField.band,
+            origin: pack.provenance.fieldOrigins[packField.id] as FigureOriginChannel,
+        });
+    });
+    if (!Array.isArray(value['withheld'])) {
+        throw unbound('withheld fields are not an array');
+    }
+    const accounted = new Set(included.map((entry) => entry.id));
+    const withheld = value['withheld'].map((raw) => {
+        if (!isRecord(raw)) {
+            throw unbound('withheld field is not an object');
+        }
+        rejectUnknownKeys(
+            raw,
+            new Set(['id', 'label', 'reason']),
+            'Context pack redaction report withheld field',
+        );
+        const id = raw['id'];
+        const definition = typeof id === 'string' ? definitions.get(id) : undefined;
+        if (definition === undefined || accounted.has(definition.id)) {
+            throw unbound('withheld field is not an unaccounted template field');
+        }
+        if (raw['label'] !== definition.label) {
+            throw unbound('withheld field label does not match the template');
+        }
+        accounted.add(definition.id);
+        return Object.freeze({
+            id: definition.id,
+            label: definition.label,
+            reason: requireText(raw['reason'], 'Redaction report withheld reason', 200),
+        });
+    });
+    if (accounted.size !== template.fields.length) {
+        throw unbound('included and withheld fields do not account for the whole template');
+    }
+    const bandBoundaries: Record<string, readonly string[]> = {};
+    for (const definition of template.fields) {
+        bandBoundaries[definition.id] = contextPackBandLabels(definition.kind);
+    }
+    if (
+        contextPackCanonicalJson(value['bandBoundaries']) !==
+        contextPackCanonicalJson(bandBoundaries)
+    ) {
+        throw unbound('band boundaries do not match the template');
+    }
+    if (!isRecord(value['neverLeavesScan'])) {
+        throw unbound('never-leaves scan result is missing');
+    }
+    rejectUnknownKeys(
+        value['neverLeavesScan'],
+        new Set(['passed', 'checks']),
+        'Context pack redaction report never-leaves scan',
+    );
+    if (
+        value['neverLeavesScan']['passed'] !== true ||
+        contextPackCanonicalJson(value['neverLeavesScan']['checks']) !==
+            contextPackCanonicalJson(CONTEXT_PACK_REDACTION_CHECKS)
+    ) {
+        throw unbound('never-leaves scan checks were altered');
+    }
+    return Object.freeze({
+        tier: CONTEXT_PACK_TIER,
+        templateId: pack.templateId,
+        packHash: pack.packHash,
+        included: Object.freeze(included),
+        withheld: Object.freeze(withheld),
+        bandBoundaries: Object.freeze(bandBoundaries),
+        neverLeavesScan: Object.freeze({
+            passed: true as const,
+            checks: CONTEXT_PACK_REDACTION_CHECKS,
+        }),
+    });
+}
+
+/**
  * Record a deliberate per-pack export. Returns the exact previewed
  * bytes for the owner to carry, plus the new append-only share log.
  * This function transmits nothing.
@@ -1068,7 +1227,16 @@ export function exportContextPackPreview(
     readonly entry: ContextPackShareLogEntry;
     readonly shareLog: readonly ContextPackShareLogEntry[];
 } {
+    if (!isRecord(preview)) {
+        throw new RangeError('Export preview must be an object; re-preview before export.');
+    }
+    rejectUnknownKeys(
+        preview,
+        new Set(['pack', 'previewText', 'redactionReport']),
+        'Export preview',
+    );
     const pack = validateContextPack(preview.pack);
+    const redactionReport = validateContextPackRedactionReport(preview.redactionReport, pack);
     if (preview.previewText !== `${JSON.stringify(pack, null, 2)}\n`) {
         throw new RangeError(
             'Preview text is not the literal pack payload; re-preview before export.',
@@ -1085,6 +1253,7 @@ export function exportContextPackPreview(
             'destinationLabel',
             'exportedAt',
             'sensitiveTerms',
+            'exactValueTerms',
         ]),
         'Export consent',
     );
@@ -1097,7 +1266,25 @@ export function exportContextPackPreview(
         );
     }
     const destinationLabel = requireText(consent.destinationLabel, 'Export destination', 80);
-    assertNeverLeaves(destinationLabel, 'Export destination', consent.sensitiveTerms ?? []);
+    const sensitiveTerms = validateSensitiveTerms(
+        consent.sensitiveTerms,
+        'Export consent sensitiveTerms',
+    );
+    const exactValueTerms = validateSensitiveTerms(
+        consent.exactValueTerms,
+        'Export consent exactValueTerms',
+    );
+    if (exactValueTerms.length === 0) {
+        throw new RangeError(
+            'Export consent exactValueTerms must list the exact input values used to generate ' +
+                'this pack (scan-only, never logged); refusing export without the destination ' +
+                'exact-value scan.',
+        );
+    }
+    assertNeverLeaves(destinationLabel, 'Export destination', [
+        ...sensitiveTerms,
+        ...exactValueTerms,
+    ]);
     const exportedAt = requireTimestamp(consent.exportedAt, 'Export exportedAt');
     const existing = validateContextPackShareLog(shareLog);
     if (existing.length >= MAX_CONTEXT_PACK_SHARE_LOG_ENTRIES) {
@@ -1111,9 +1298,7 @@ export function exportContextPackPreview(
         templateId: pack.templateId,
         purpose: pack.purpose,
         packHash: pack.packHash,
-        redactionReportHash: contextPackSha256Hex(
-            contextPackCanonicalJson(preview.redactionReport),
-        ),
+        redactionReportHash: contextPackSha256Hex(contextPackCanonicalJson(redactionReport)),
         destinationLabel,
         destinationAttestation: 'owner-attested — PFO cannot verify destination',
         previousEntryHash: existing.at(-1)?.entryHash ?? null,
@@ -1135,7 +1320,11 @@ export function exportContextPackPreview(
 
 /** Detect duplicate object keys anywhere in a JSON text. */
 export function contextPackJsonHasDuplicateKeys(text: string): boolean {
-    const stack: Array<{ readonly keys: Set<string>; expectingKey: boolean }> = [];
+    const stack: Array<{
+        readonly keys: Set<string>;
+        readonly isObject: boolean;
+        expectingKey: boolean;
+    }> = [];
     let i = 0;
     while (i < text.length) {
         const char = text[i] ?? '';
@@ -1172,16 +1361,19 @@ export function contextPackJsonHasDuplicateKeys(text: string): boolean {
             continue;
         }
         if (char === '{') {
-            stack.push({ keys: new Set(), expectingKey: true });
+            stack.push({ keys: new Set(), isObject: true, expectingKey: true });
         } else if (char === '}') {
             stack.pop();
         } else if (char === ',') {
             const top = stack.at(-1);
-            if (top !== undefined) {
+            // Only an object comma precedes another key; an array
+            // comma precedes another value, so repeated strings in an
+            // array (e.g. a field cited twice) are not duplicate keys.
+            if (top !== undefined && top.isObject) {
                 top.expectingKey = true;
             }
         } else if (char === '[') {
-            stack.push({ keys: new Set(), expectingKey: false });
+            stack.push({ keys: new Set(), isObject: false, expectingKey: false });
         } else if (char === ']') {
             stack.pop();
         }
@@ -1203,11 +1395,83 @@ function numbersIn(text: string): string[] {
 }
 
 /**
+ * Validate one import item against the pack it claims to answer.
+ * Shared by reply validation (which quarantines on the thrown
+ * reason) and import recording (which refuses a fabricated
+ * validation object outright), so the two paths cannot drift.
+ */
+function validateContextPackImportItem(
+    raw: unknown,
+    pack: ContextPack,
+    label: string,
+): ContextPackImportItem {
+    if (!isRecord(raw)) {
+        throw new RangeError(`${label} must be an object`);
+    }
+    rejectUnknownKeys(raw, new Set(['kind', 'title', 'body', 'citedFields']), label);
+    const kind = raw['kind'];
+    if (
+        typeof kind !== 'string' ||
+        !(CONTEXT_PACK_IMPORT_ITEM_KINDS as readonly string[]).includes(kind)
+    ) {
+        throw new RangeError(
+            `${label} kind must be one of ${CONTEXT_PACK_IMPORT_ITEM_KINDS.join(', ')}; ` +
+                'ledger/holdings/tax/order/setting writes are not representable',
+        );
+    }
+    const title = requireText(raw['title'], `${label} title`, 120);
+    const body = requireText(raw['body'], `${label} body`, 2000);
+    if (!Array.isArray(raw['citedFields']) || raw['citedFields'].length > 64) {
+        throw new RangeError(`${label} citedFields must be an array of pack field ids`);
+    }
+    const packFields = new Map(pack.fields.map((entry) => [entry.id, entry]));
+    const citedFields: string[] = [];
+    for (const cited of raw['citedFields']) {
+        if (typeof cited !== 'string' || !packFields.has(cited)) {
+            throw new RangeError(`${label} cites unknown pack field "${String(cited)}"`);
+        }
+        if (!citedFields.includes(cited)) {
+            citedFields.push(cited);
+        }
+    }
+    for (const pattern of INJECTION_PATTERNS) {
+        if (pattern.test(title) || pattern.test(body)) {
+            throw new RangeError(`${label} contains HTML, a link, or an embedded instruction`);
+        }
+    }
+    const neverLeaves = scanContextPackNeverLeaves(`${title}\n${body}`);
+    if (neverLeaves.length > 0) {
+        throw new RangeError(`${label} failed the never-leaves scan (${neverLeaves.join(', ')})`);
+    }
+    const allowedNumbers = new Set<string>();
+    for (const cited of citedFields) {
+        for (const number of numbersIn(packFields.get(cited)?.band ?? '')) {
+            allowedNumbers.add(number);
+        }
+    }
+    const uncited = numbersIn(`${title} ${body}`).filter((number) => !allowedNumbers.has(number));
+    if (uncited.length > 0) {
+        throw new RangeError(
+            `${label} contains numbers not present in its cited pack field bands (${uncited.join(', ')})`,
+        );
+    }
+    return Object.freeze({
+        kind: kind as ContextPackImportItemKind,
+        title,
+        body,
+        citedFields: Object.freeze(citedFields),
+    });
+}
+
+/**
  * Validate an untrusted chat reply against the pack it claims to
  * answer. Any failure quarantines (visible, with reasons) rather
  * than throwing or silently dropping. `currentPack`, when supplied,
  * is the pack recomputed from current records: if its fields no
- * longer match, the reply is stale and quarantined.
+ * longer match, the reply is stale and quarantined. Callers that
+ * cannot recompute current bands must quarantine fail-closed
+ * themselves (the dashboard workspace does); omitting `currentPack`
+ * here means freshness was not checked.
  */
 export function validateContextPackReply(
     replyText: string,
@@ -1270,87 +1534,15 @@ export function validateContextPackReply(
         reasons.push('reply has too many items');
         return quarantine(reasons);
     }
-    const packFields = new Map(pack.fields.map((entry) => [entry.id, entry]));
     const items: ContextPackImportItem[] = [];
     parsed['items'].forEach((raw, index) => {
-        const label = `item ${String(index)}`;
-        if (!isRecord(raw)) {
-            reasons.push(`${label} must be an object`);
-            return;
-        }
-        for (const key of Object.keys(raw)) {
-            if (!['kind', 'title', 'body', 'citedFields'].includes(key)) {
-                reasons.push(`${label} has unknown field "${key}"`);
-            }
-        }
-        const kind = raw['kind'];
-        if (
-            typeof kind !== 'string' ||
-            !(CONTEXT_PACK_IMPORT_ITEM_KINDS as readonly string[]).includes(kind)
-        ) {
-            reasons.push(
-                `${label} kind must be one of ${CONTEXT_PACK_IMPORT_ITEM_KINDS.join(', ')}; ` +
-                    'ledger/holdings/tax/order/setting writes are not representable',
-            );
-            return;
-        }
-        let title: string;
-        let body: string;
         try {
-            title = requireText(raw['title'], `${label} title`, 120);
-            body = requireText(raw['body'], `${label} body`, 2000);
+            items.push(validateContextPackImportItem(raw, pack, `item ${String(index)}`));
         } catch (error) {
-            reasons.push(error instanceof Error ? error.message : `${label} text is invalid`);
-            return;
-        }
-        if (!Array.isArray(raw['citedFields']) || raw['citedFields'].length > pack.fields.length) {
-            reasons.push(`${label} citedFields must be an array of pack field ids`);
-            return;
-        }
-        const citedFields: string[] = [];
-        for (const cited of raw['citedFields']) {
-            if (typeof cited !== 'string' || !packFields.has(cited)) {
-                reasons.push(`${label} cites unknown pack field "${String(cited)}"`);
-                return;
-            }
-            if (!citedFields.includes(cited)) {
-                citedFields.push(cited);
-            }
-        }
-        for (const pattern of INJECTION_PATTERNS) {
-            if (pattern.test(title) || pattern.test(body)) {
-                reasons.push(`${label} contains HTML, a link, or an embedded instruction`);
-                return;
-            }
-        }
-        const neverLeaves = scanContextPackNeverLeaves(`${title}\n${body}`);
-        if (neverLeaves.length > 0) {
-            reasons.push(`${label} failed the never-leaves scan (${neverLeaves.join(', ')})`);
-            return;
-        }
-        const allowedNumbers = new Set<string>();
-        for (const cited of citedFields) {
-            for (const number of numbersIn(packFields.get(cited)?.band ?? '')) {
-                allowedNumbers.add(number);
-            }
-        }
-        const uncited = numbersIn(`${title} ${body}`).filter(
-            (number) => !allowedNumbers.has(number),
-        );
-        if (uncited.length > 0) {
             reasons.push(
-                `${label} contains numbers not present in its cited pack field bands (${uncited.join(', ')})`,
+                error instanceof Error ? error.message : `item ${String(index)} is invalid`,
             );
-            return;
         }
-        items.push(
-            Object.freeze({
-                kind: kind as ContextPackImportItemKind,
-                title,
-                body,
-                citedFields: Object.freeze(citedFields),
-            }),
-        );
     });
     if (reasons.length > 0) {
         return quarantine(reasons);
@@ -1367,13 +1559,24 @@ function inboxRecordId(
     recordedAt: string,
     item: unknown,
     reasons: unknown,
+    occurrence: number,
 ): string {
+    // `occurrence` is the record's index in the append-only inbox.
+    // The inbox never shrinks, so identical items recorded twice at
+    // the same timestamp (or twice in one reply) still get distinct
+    // ids instead of bricking the records with a duplicate-id refusal.
     return `ctxpack-${contextPackSha256Hex(
-        contextPackCanonicalJson({ packHash, recordedAt, item, reasons }),
+        contextPackCanonicalJson({ packHash, recordedAt, item, reasons, occurrence }),
     ).slice(0, 24)}`;
 }
 
-/** Record a validated/quarantined reply in the review inbox. */
+/**
+ * Record a validated/quarantined reply in the review inbox. The
+ * validation object is untrusted input here, not proof: its shape is
+ * checked exactly and every review item is re-validated against the
+ * pack, so a fabricated validation (hostile kind, embedded
+ * instruction, uncited number) is refused rather than recorded.
+ */
 export function recordContextPackImport(
     records: ContextPackBridgeRecords,
     validation: ContextPackImportValidation,
@@ -1383,46 +1586,97 @@ export function recordContextPackImport(
     const existing = validateContextPackBridgeRecords(records);
     const validatedPack = validateContextPack(pack);
     const timestamp = requireTimestamp(recordedAt, 'Import recordedAt');
-    const additions: ContextPackInboxRecord[] =
-        validation.status === 'quarantined'
-            ? [
-                  Object.freeze({
-                      id: inboxRecordId(
-                          validatedPack.packHash,
-                          timestamp,
-                          null,
-                          validation.reasons,
-                      ),
-                      status: 'quarantined' as const,
-                      packHash: validatedPack.packHash,
-                      item: null,
-                      reasons: Object.freeze([...validation.reasons]),
-                      origin: CONTEXT_PACK_IMPORT_ORIGIN,
-                      recordedAt: timestamp,
-                      decidedAt: null,
-                  }),
-              ]
-            : validation.items.map((item) =>
-                  Object.freeze({
-                      id: inboxRecordId(validatedPack.packHash, timestamp, item, []),
-                      status: 'review' as const,
-                      packHash: validatedPack.packHash,
-                      item,
-                      reasons: Object.freeze([]),
-                      origin: CONTEXT_PACK_IMPORT_ORIGIN,
-                      recordedAt: timestamp,
-                      decidedAt: null,
-                  }),
-              );
+    if (!isRecord(validation)) {
+        throw new RangeError('Import validation must be an object; refusing to record it.');
+    }
+    rejectUnknownKeys(validation, new Set(['status', 'reasons', 'items']), 'Import validation');
+    if (
+        !Array.isArray(validation['reasons']) ||
+        validation['reasons'].some((reason) => typeof reason !== 'string' || reason.trim() === '')
+    ) {
+        throw new RangeError('Import validation reasons must be non-empty strings.');
+    }
+    if (!Array.isArray(validation['items'])) {
+        throw new RangeError('Import validation items must be an array.');
+    }
+    const reasons = [...(validation['reasons'] as string[])];
+    let additions: ContextPackInboxRecord[];
+    const status: unknown = validation['status'];
+    if (status === 'quarantined') {
+        if (reasons.length === 0 || validation['items'].length !== 0) {
+            throw new RangeError(
+                'A quarantined import validation must carry reasons and no items; ' +
+                    'refusing to record a fabricated validation.',
+            );
+        }
+        additions = [
+            Object.freeze({
+                id: inboxRecordId(
+                    validatedPack.packHash,
+                    timestamp,
+                    null,
+                    reasons,
+                    existing.inbox.length,
+                ),
+                status: 'quarantined' as const,
+                packHash: validatedPack.packHash,
+                item: null,
+                reasons: Object.freeze(reasons),
+                origin: CONTEXT_PACK_IMPORT_ORIGIN,
+                recordedAt: timestamp,
+                decidedAt: null,
+            }),
+        ];
+    } else if (status === 'review') {
+        if (
+            reasons.length !== 0 ||
+            validation['items'].length === 0 ||
+            validation['items'].length > MAX_CONTEXT_PACK_IMPORT_ITEMS
+        ) {
+            throw new RangeError(
+                'A review import validation must carry items within the cap and no reasons; ' +
+                    'refusing to record a fabricated validation.',
+            );
+        }
+        additions = validation['items'].map((rawItem, index) => {
+            const item = validateContextPackImportItem(
+                rawItem,
+                validatedPack,
+                `item ${String(index)}`,
+            );
+            return Object.freeze({
+                id: inboxRecordId(
+                    validatedPack.packHash,
+                    timestamp,
+                    item,
+                    [],
+                    existing.inbox.length + index,
+                ),
+                status: 'review' as const,
+                packHash: validatedPack.packHash,
+                item,
+                reasons: Object.freeze([]),
+                origin: CONTEXT_PACK_IMPORT_ORIGIN,
+                recordedAt: timestamp,
+                decidedAt: null,
+            });
+        });
+    } else {
+        throw new RangeError(
+            'Import validation status must be "review" or "quarantined"; refusing to record it.',
+        );
+    }
     if (existing.inbox.length + additions.length > MAX_CONTEXT_PACK_INBOX_RECORDS) {
         throw new RangeError(
             'Context pack inbox is at its cap; refusing to drop records silently.',
         );
     }
-    return Object.freeze({
+    // Return only records that pass the stored-records validator, so
+    // recording can never produce a state decide/import then refuse.
+    return validateContextPackBridgeRecords({
         schemaVersion: CONTEXT_PACK_BRIDGE_RECORDS_SCHEMA_VERSION,
         shareLog: existing.shareLog,
-        inbox: Object.freeze([...existing.inbox, ...additions]),
+        inbox: [...existing.inbox, ...additions],
     });
 }
 
@@ -1455,10 +1709,10 @@ export function decideContextPackInboxRecord(
     if (!existing.inbox.some((record) => record.id === recordId)) {
         throw new RangeError(`Inbox record "${recordId}" was not found.`);
     }
-    return Object.freeze({
+    return validateContextPackBridgeRecords({
         schemaVersion: CONTEXT_PACK_BRIDGE_RECORDS_SCHEMA_VERSION,
         shareLog: existing.shareLog,
-        inbox: Object.freeze(inbox),
+        inbox,
     });
 }
 

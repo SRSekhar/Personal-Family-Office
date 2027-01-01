@@ -79,15 +79,31 @@ export function createContextPackWorkspaceController(options = {}) {
         notice: null,
     };
 
-    function persist() {
+    // Exact input values behind the current preview, retained only
+    // in this closure (never in state, storage or the pack) so the
+    // destination label can be scanned against them at export. The
+    // preview itself deliberately retains no exact values.
+    let previewExactValueTerms = [];
+
+    function persist(nextRecords) {
         if (storage) {
-            storage.setItem(CONTEXT_PACK_BRIDGE_STORAGE_NAMESPACE, JSON.stringify(state.records));
+            storage.setItem(CONTEXT_PACK_BRIDGE_STORAGE_NAMESPACE, JSON.stringify(nextRecords));
         }
+    }
+
+    // Persist first, commit to memory only on success: a storage
+    // failure must not leave in-memory records (above all a
+    // share-log entry for a pack that never left) that a later
+    // persist would write as if real.
+    function commitRecords(nextRecords) {
+        persist(nextRecords);
+        state.records = nextRecords;
     }
 
     function invalidatePreview() {
         state.preview = null;
         state.consentChecked = false;
+        previewExactValueTerms = [];
     }
 
     function generatePreview() {
@@ -112,6 +128,9 @@ export function createContextPackWorkspaceController(options = {}) {
                 fields: provided.fields,
                 sensitiveTerms: provided.sensitiveTerms ?? [],
             });
+            previewExactValueTerms = Object.values(provided.fields)
+                .filter((field) => field && typeof field === 'object' && 'value' in field)
+                .map((field) => String(field.value));
             state.consentChecked = false;
             return state.preview;
         } catch (error) {
@@ -133,6 +152,7 @@ export function createContextPackWorkspaceController(options = {}) {
     function exportPack() {
         state.error = null;
         state.notice = null;
+        let result;
         try {
             if (!exportEnabled) {
                 throw new RangeError(CONTEXT_PACK_EXPORT_DISABLED_REASON);
@@ -145,8 +165,14 @@ export function createContextPackWorkspaceController(options = {}) {
                     'Tick the per-pack L1 consent for this exact preview before export.',
                 );
             }
+            if (previewExactValueTerms.length === 0) {
+                throw new RangeError(
+                    'Exact input values for this preview are unavailable, so the destination ' +
+                        'label cannot be scanned against them; re-preview before export.',
+                );
+            }
             const provided = inputsProvider ? inputsProvider(state.templateId) : null;
-            const result = exportContextPackPreview(
+            result = exportContextPackPreview(
                 state.preview,
                 {
                     packHash: state.preview.pack.packHash,
@@ -154,26 +180,43 @@ export function createContextPackWorkspaceController(options = {}) {
                     destinationLabel: state.destinationLabel,
                     exportedAt: nowIso(),
                     sensitiveTerms: provided?.sensitiveTerms ?? [],
+                    exactValueTerms: previewExactValueTerms,
                 },
                 state.records.shareLog,
             );
-            state.records = { ...state.records, shareLog: result.shareLog };
-            persist();
-            if (download) {
-                download(
-                    result.exportText,
-                    `context-pack-${state.preview.pack.templateId}-${state.preview.pack.packHash.slice(0, 12)}.json`,
-                );
-            }
-            state.notice =
-                'Pack exported as the exact previewed bytes and recorded in the share log. ' +
-                'Destination is owner-attested; PFO cannot verify it.';
-            state.consentChecked = false;
-            return result;
+            // The share log is persisted before the bytes are handed
+            // over, so no pack can leave unlogged. If persisting
+            // fails, nothing is downloaded and no phantom entry is
+            // kept in memory.
+            commitRecords({ ...state.records, shareLog: result.shareLog });
         } catch (error) {
             state.error = error instanceof Error ? error.message : String(error);
             return null;
         }
+        state.consentChecked = false;
+        if (download) {
+            try {
+                download(
+                    result.exportText,
+                    `context-pack-${state.preview.pack.templateId}-${state.preview.pack.packHash.slice(0, 12)}.json`,
+                );
+            } catch (error) {
+                // The append-only log entry stands and is already
+                // persisted; say so plainly instead of implying the
+                // export simply failed, and do not invite a blind
+                // re-export that would double-log the same pack.
+                state.error =
+                    `Share log entry #${String(result.entry.sequence)} was recorded and ` +
+                    `persisted, but the download failed (${error instanceof Error ? error.message : String(error)}). ` +
+                    'The pack bytes were not handed over by this surface; check the share log ' +
+                    'before exporting again.';
+                return null;
+            }
+        }
+        state.notice =
+            'Pack exported as the exact previewed bytes and recorded in the share log. ' +
+            'Destination is owner-attested; PFO cannot verify it.';
+        return result;
     }
 
     function importReply(replyText) {
@@ -186,29 +229,48 @@ export function createContextPackWorkspaceController(options = {}) {
                 );
             }
             // Freshness: recompute the pack from current recorded
-            // inputs; moved bands quarantine the reply as stale.
+            // inputs; moved bands quarantine the reply as stale. If
+            // current inputs are unavailable or recomputation fails,
+            // freshness cannot be verified and the reply is
+            // quarantined fail-closed — never accepted for review on
+            // a silently skipped stale check.
             let currentPack;
-            const provided = inputsProvider ? inputsProvider(state.templateId) : null;
-            if (provided?.fields) {
-                currentPack = createContextPackPreview({
-                    templateId: state.templateId,
-                    purpose: state.purpose,
-                    generatedAt: nowIso(),
-                    fields: provided.fields,
-                    sensitiveTerms: provided.sensitiveTerms ?? [],
-                }).pack;
+            let freshnessReason = null;
+            try {
+                const provided = inputsProvider ? inputsProvider(state.templateId) : null;
+                if (provided?.fields) {
+                    currentPack = createContextPackPreview({
+                        templateId: state.templateId,
+                        purpose: state.purpose,
+                        generatedAt: nowIso(),
+                        fields: provided.fields,
+                        sensitiveTerms: provided.sensitiveTerms ?? [],
+                    }).pack;
+                } else {
+                    freshnessReason =
+                        'freshness cannot be verified — current recorded inputs are ' +
+                        'unavailable, so the stale-band recomputation could not run; ' +
+                        'reply quarantined fail-closed';
+                }
+            } catch {
+                freshnessReason =
+                    'freshness cannot be verified — recomputing L1 bands from current ' +
+                    'recorded inputs failed; reply quarantined fail-closed';
             }
-            const validation = validateContextPackReply(replyText, {
+            let validation = validateContextPackReply(replyText, {
                 pack: state.preview.pack,
                 ...(currentPack ? { currentPack } : {}),
             });
-            state.records = recordContextPackImport(
-                state.records,
-                validation,
-                state.preview.pack,
-                nowIso(),
+            if (freshnessReason !== null) {
+                validation = {
+                    status: 'quarantined',
+                    reasons: [...validation.reasons, freshnessReason],
+                    items: [],
+                };
+            }
+            commitRecords(
+                recordContextPackImport(state.records, validation, state.preview.pack, nowIso()),
             );
-            persist();
             state.lastImport = validation;
             state.notice =
                 validation.status === 'quarantined'
@@ -224,13 +286,9 @@ export function createContextPackWorkspaceController(options = {}) {
     function decide(recordId, decision) {
         state.error = null;
         try {
-            state.records = decideContextPackInboxRecord(
-                state.records,
-                recordId,
-                decision,
-                nowIso(),
+            commitRecords(
+                decideContextPackInboxRecord(state.records, recordId, decision, nowIso()),
             );
-            persist();
             return true;
         } catch (error) {
             state.error = error instanceof Error ? error.message : String(error);
