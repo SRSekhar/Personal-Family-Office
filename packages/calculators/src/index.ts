@@ -208,3 +208,34 @@ export type {
     RetirementWithdrawalTiming,
     RetirementWithdrawalYearRow,
 } from './FireWithdrawalSimulation.js';
+
+export {
+    COVERAGE_GAP_ASSUMPTIONS,
+    COVERAGE_GAP_DISCLAIMER,
+    COVERAGE_GAP_FORMULA,
+    COVERAGE_GAP_HEALTH_FORMULA,
+    COVERAGE_POLICY_STATUSES,
+    COVERAGE_POLICY_TYPES,
+    MAX_COVERAGE_GAP_EARMARKED_ASSETS,
+    MAX_COVERAGE_GAP_INCOME_REPLACEMENT_YEARS,
+    MAX_COVERAGE_GAP_POLICIES,
+    analyzeCoverageGap,
+    validateCoverageGapInput,
+} from './CoverageGap.js';
+export type {
+    CoverageGapEarmarkedAssetInput,
+    CoverageGapEarmarkedAssetResult,
+    CoverageGapHealthResult,
+    CoverageGapInput,
+    CoverageGapInsuredLabelCover,
+    CoverageGapMissingCode,
+    CoverageGapMissingInput,
+    CoverageGapNeedsLineKey,
+    CoverageGapNeedsLineResult,
+    CoverageGapNeedsLines,
+    CoverageGapPolicyInput,
+    CoverageGapPolicyResult,
+    CoverageGapResult,
+    CoveragePolicyStatus,
+    CoveragePolicyType,
+} from './CoverageGap.js';

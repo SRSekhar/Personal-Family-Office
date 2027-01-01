@@ -212,6 +212,37 @@ The schedule preserves the first payment's UTC day-of-month where possible (for 
 
 No jurisdiction-specific rates or tax rules are embedded. Deductions, credits, exemptions, surcharges, cess, filing status, and other local rules are outside this calculator and must be handled explicitly by the caller. The result is a mathematical estimate, not tax advice.
 
+### Needs-based coverage gap (WP30-12)
+
+```typescript
+import { analyzeCoverageGap } from '@pfo/calculators';
+
+const result = analyzeCoverageGap({
+    needs: {
+        incomeReplacementAnnualPaise: 1_200_000,
+        incomeReplacementYears: 10,
+        outstandingLiabilitiesPaise: 3_000_000,
+        goalEducationProvisionsPaise: 2_000_000,
+        finalExpensesPaise: 500_000
+    },
+    policies: [
+        {
+            id: 'term-1',
+            policyType: 'term-life',
+            status: 'active',
+            insuredLabel: 'Asha',
+            sumAssuredPaise: 10_000_000
+        }
+    ],
+    earmarkedAssets: [{ id: 'cash-1', label: 'Cash', valuePaise: 500_000 }],
+    ownerHealthTargetPaise: null
+});
+
+result.gapPaise; // totalNeeds - existingLifeCover - earmarkedAssets
+```
+
+Every needs line and the health target are owner-entered; there is no income multiple, human-life-value formula, adequacy band, or prefilled amount. A blank (`null`) line, a counted policy without a sum assured, or a selected-but-unvalued asset makes the affected figure `null` (cannot compute, named) — missing is never zero, and an explicit owner-entered zero is honoured. Only active life/term-life policies net the life gap and only active health policies count toward recorded health cover, which is compared with the owner-set target as arithmetic only; every other policy is listed as excluded with its reason. The result is advisory only, carries a professional-validation-required disclaimer, and contains no verdict or recommendation field. Dashboard UI and persistence are follow-up slices.
+
 ## Shared pure numeric adapters
 
 The package also exports pure numeric calculation adapters used by the local dashboard. `estimateProgressiveTaxMath` accepts caller-defined marginal brackets; `calculateLoanAmortizationMath` accepts an explicit outstanding balance, nominal annual rate, monthly payment, and first due date; and `analyzeInvestmentPerformanceMath` accepts dated investor-perspective cash flows and uses the existing XIRR solver. These adapters share the same calculation logic as the domain-facing wrappers and contain no jurisdiction-specific tax rules, currency conversion, market-data lookup, or investment recommendations. They are calculation primitives, not substitutes for validating the inputs and assumptions appropriate to a real financial decision.
