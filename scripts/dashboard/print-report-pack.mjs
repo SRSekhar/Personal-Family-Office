@@ -52,10 +52,15 @@ function isPlainObject(value) {
  * deeper validation (section ids/labels/dates, duplicate ids,
  * unavailable reasons, disclosure presence, HTML limits, unknown
  * section fields) is the package's, and its refusal message is
- * surfaced unchanged by the route. `now` is injectable for tests;
- * production callers get the server clock.
+ * surfaced unchanged by the route. `now` and `loadReports` are
+ * injectable for tests; production callers get the server clock
+ * and the built `@pfo/reports` dist.
  */
-export async function composePrintReportPack(body, now = () => new Date()) {
+export async function composePrintReportPack(
+    body,
+    now = () => new Date(),
+    loadReports = () => import('../../packages/reports/dist/index.js'),
+) {
     if (!isPlainObject(body)) fail('Print report pack body must be a JSON object.');
     const keys = Object.keys(body).sort().join(',');
     if (keys !== BODY_KEYS.join(',')) {
@@ -66,7 +71,19 @@ export async function composePrintReportPack(body, now = () => new Date()) {
     }
     if (!Array.isArray(body.sections)) fail('sections must be an array.');
     if (!Array.isArray(body.disclosures)) fail('disclosures must be an array.');
-    const reports = await import('../../packages/reports/dist/index.js');
+    let reports;
+    try {
+        reports = await loadReports();
+    } catch {
+        // A missing/stale dist is a server build fault, not a caller
+        // error: answer 500 without leaking module paths or the
+        // loader's message to the API caller.
+        fail(
+            'Print report pack is unavailable: the reports package build could not be loaded. ' +
+                'Rebuild the workspace packages and retry; nothing was persisted.',
+            500,
+        );
+    }
     const pack = reports.createPrintReportPack({
         title: body.title,
         householdLabel: body.householdLabel,

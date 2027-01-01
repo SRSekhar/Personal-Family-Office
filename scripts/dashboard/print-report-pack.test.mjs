@@ -90,6 +90,21 @@ describe('print report pack boundary (WP30-16A)', () => {
         expect(result.html).not.toContain('alert(');
     });
 
+    it('answers a generic 500, leaking no module path, when the reports build cannot load', async () => {
+        const failure = await composePrintReportPack(
+            BODY,
+            () => new Date('2027-01-01T06:00:00.000Z'),
+            () =>
+                Promise.reject(
+                    new Error("Cannot find module '/private/packages/reports/dist/index.js'"),
+                ),
+        ).catch((error) => error);
+        expect(failure.statusCode).toBe(500);
+        expect(failure.message).toMatch(/unavailable/i);
+        expect(failure.message).not.toContain('/private/');
+        expect(failure.message).not.toContain('dist/index.js');
+    });
+
     it('refuses unknown keys, caller-stamped generatedAt and missing labels/disclosures', async () => {
         await expect(composePrintReportPack({ ...BODY, extra: true })).rejects.toThrow(
             /exactly these keys/i,
