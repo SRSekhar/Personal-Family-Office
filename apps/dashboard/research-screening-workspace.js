@@ -1,0 +1,925 @@
+/**
+ * Research screening workspace (WP30-13, W1b).
+ *
+ * UI over the existing stateless
+ * `POST /api/v1/research/screen-explainability` route, which wraps
+ * `@pfo/research` `explainScreenForInstruments`. This module is a
+ * form + renderer only: it computes no ratio, invents no criteria,
+ * threshold, universe or figure, persists nothing, and shows the
+ * server's explanation verbatim beside the actual/threshold pair.
+ *
+ * Contracts carried from the wiring spec (§1, §6):
+ * - No shipped default criteria set, threshold, version or universe.
+ *   Every field starts blank; a blank threshold is a named error,
+ *   never a silent default, and a blank financial input is omitted
+ *   (missing), while an entered `0` is sent as an explicit zero.
+ * - Missing is distinct from zero and from fail in the request, the
+ *   view model and the rendered rows.
+ * - Instruments render in caller order. There is no sorting by
+ *   outcome and no verdict vocabulary; the limitations and the
+ *   not-a-recommendation note render with the results.
+ * - The batch is all-or-nothing: one rejected instrument refuses the
+ *   whole request, and the UI says so before and after a refusal.
+ * - Promoter pledge and governance are shown as unavailable with
+ *   the reason (no field in the existing financial-statement
+ *   model); they are never estimated and cannot be selected.
+ * - Live market/fundamental data stays gated (WP30-18): figures are
+ *   caller-supplied with source name, timestamp and reference, and
+ *   per-metric source overrides pass through verbatim.
+ *
+ * Shell discipline: this module touches no shell file. The shell
+ * slice mounts it by adding a host element carrying
+ * `data-research-screening-workspace` plus this module script, or by
+ * calling `mountResearchScreeningWorkspace(root)`; until then the
+ * pure builder/view-model functions below are the tested contract.
+ * Styling is scoped under `.research-screening-workspace` and uses
+ * only design-token variables (no hard-coded colours), with 320px
+ * containment and a visible focus ring.
+ */
+
+import { renderDesignTokenCss } from './design-tokens.js';
+
+export const RESEARCH_SCREENING_ENDPOINT = '/api/v1/research/screen-explainability';
+
+/** Mirrors `MAX_SCREEN_CRITERIA` / `MAX_SCREEN_INSTRUMENTS` in `@pfo/research`. */
+export const MAX_RESEARCH_SCREEN_CRITERIA = 50;
+export const MAX_RESEARCH_SCREEN_INSTRUMENTS = 100;
+
+/**
+ * Supported metrics, mirroring `SCREEN_METRICS` /
+ * `SCREEN_METRIC_LABELS` in `@pfo/research` (pinned equal by test).
+ * Thresholds are plain ratios/multiples in the metric's own units
+ * (0.15 means 15%, not 15); the UI performs no percent conversion.
+ */
+export const RESEARCH_SCREENING_METRICS = Object.freeze([
+    { id: 'debt-to-equity', label: 'Debt / equity' },
+    { id: 'return-on-capital-employed', label: 'Return on capital employed (ROCE)' },
+    { id: 'return-on-equity', label: 'Return on equity (ROE)' },
+    {
+        id: 'cash-flow-quality',
+        label: 'Cash-flow quality (operating cash flow / net profit)',
+    },
+    { id: 'revenue-growth-cagr', label: 'Revenue growth CAGR' },
+    { id: 'eps-growth-cagr', label: 'EPS growth CAGR' },
+    { id: 'price-to-earnings', label: 'Price / earnings' },
+    { id: 'price-to-book', label: 'Price / book value' },
+    { id: 'enterprise-value-to-ebitda', label: 'Enterprise value / EBITDA' },
+    { id: 'dividend-yield', label: 'Dividend yield' },
+]);
+
+/** Criteria the existing model cannot answer; shown, never selectable. */
+export const RESEARCH_SCREENING_UNSUPPORTED = Object.freeze([
+    {
+        id: 'promoter-pledge',
+        label: 'Promoter pledge',
+        reason: 'Unavailable: the existing financial-statement model has no promoter-pledge field, so this criterion is refused rather than estimated.',
+    },
+    {
+        id: 'governance',
+        label: 'Governance',
+        reason: 'Unavailable: the existing financial-statement model has no governance field, so this criterion is refused rather than estimated.',
+    },
+]);
+
+/**
+ * Caller-supplied financial inputs, mirroring the canonical model's
+ * field names. Money fields are integer paise as entered; blank
+ * means not supplied (missing), an entered 0 is an explicit zero.
+ */
+export const RESEARCH_SCREENING_FINANCIAL_FIELDS = Object.freeze([
+    { id: 'revenuePaise', label: 'Revenue (paise)', kind: 'number' },
+    { id: 'grossProfitPaise', label: 'Gross profit (paise)', kind: 'number' },
+    { id: 'operatingProfitPaise', label: 'Operating profit (paise)', kind: 'number' },
+    { id: 'netProfitPaise', label: 'Net profit (paise)', kind: 'number' },
+    { id: 'equityPaise', label: 'Equity (paise)', kind: 'number' },
+    { id: 'totalAssetsPaise', label: 'Total assets (paise)', kind: 'number' },
+    { id: 'capitalEmployedPaise', label: 'Capital employed (paise)', kind: 'number' },
+    { id: 'totalDebtPaise', label: 'Total debt (paise)', kind: 'number' },
+    { id: 'cashPaise', label: 'Cash (paise)', kind: 'number' },
+    { id: 'ebitPaise', label: 'EBIT (paise)', kind: 'number' },
+    { id: 'interestExpensePaise', label: 'Interest expense (paise)', kind: 'number' },
+    { id: 'ebitdaPaise', label: 'EBITDA (paise)', kind: 'number' },
+    { id: 'operatingCashFlowPaise', label: 'Operating cash flow (paise)', kind: 'number' },
+    {
+        id: 'capitalExpenditurePaise',
+        label: 'Capital expenditure (paise)',
+        kind: 'number',
+    },
+    { id: 'marketPricePaise', label: 'Market price (paise)', kind: 'number' },
+    { id: 'earningsPerSharePaise', label: 'Earnings per share (paise)', kind: 'number' },
+    { id: 'bookValuePerSharePaise', label: 'Book value per share (paise)', kind: 'number' },
+    { id: 'enterpriseValuePaise', label: 'Enterprise value (paise)', kind: 'number' },
+    { id: 'dividendPerSharePaise', label: 'Dividend per share (paise)', kind: 'number' },
+    { id: 'revenueSeriesYears', label: 'Revenue series span (years)', kind: 'number' },
+    { id: 'epsSeriesYears', label: 'EPS series span (years)', kind: 'number' },
+    {
+        id: 'revenueSeries',
+        label: 'Revenue series (one "period, value" per line)',
+        kind: 'series',
+    },
+    { id: 'epsSeries', label: 'EPS series (one "period, value" per line)', kind: 'series' },
+]);
+
+export const RESEARCH_SCREENING_COPY = Object.freeze({
+    heading: 'Research screening',
+    emptyState:
+        'No criteria are defined yet. Screening uses only criteria you define here — ' +
+        'no default criteria set, threshold or instrument list is supplied for you. ' +
+        'Name your criteria set, give it your own version number, and add at least one criterion.',
+    callerData:
+        'Figures are entered by you from your own sources, with the source name and ' +
+        'timestamp recorded beside them. Nothing is fetched from a market or ' +
+        'fundamentals feed, and nothing you enter here is saved.',
+    batchHonesty:
+        'A batch is all-or-nothing: if one instrument is rejected, the whole request ' +
+        'is refused with the reason and no partial results are produced.',
+    notRecommendation:
+        'Descriptive explanation only: meeting every criterion you set is not a ' +
+        'recommendation, rating or price target, and instruments stay in the order you entered them.',
+    missingNote:
+        'Leave a financial input blank when you do not have it: blank stays missing ' +
+        'and is never treated as zero. Enter 0 only when the figure is actually zero.',
+});
+
+const METRIC_IDS = new Set(RESEARCH_SCREENING_METRICS.map((metric) => metric.id));
+const FINANCIAL_FIELD_IDS = new Set(RESEARCH_SCREENING_FINANCIAL_FIELDS.map((field) => field.id));
+
+function text(value) {
+    return typeof value === 'string' ? value.trim() : '';
+}
+
+function parseFiniteNumber(raw, label, errors) {
+    const trimmed = text(raw);
+    if (trimmed === '') return undefined;
+    const value = Number(trimmed);
+    if (!Number.isFinite(value)) {
+        errors.push(`${label} must be a finite number; "${trimmed}" was not sent.`);
+        return undefined;
+    }
+    return value;
+}
+
+const DAYS_IN_MONTH = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+
+/**
+ * Strict timestamp shape: a `datetime-local` value
+ * (`YYYY-MM-DDTHH:mm`, optional `:ss` and fractional seconds) read
+ * in the owner's local timezone, or the same with an explicit `Z`
+ * / `±HH:mm` offset (the canonical form the API requires). Nothing
+ * else is accepted — in particular no date-only or free-text
+ * strings for `Date` to reinterpret.
+ */
+const TIMESTAMP_PATTERN =
+    /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?(Z|[+-]\d{2}:\d{2})?$/;
+
+/**
+ * Convert an owner-entered timestamp to the canonical ISO-8601 form
+ * the API requires. A `datetime-local` value is read in the owner's
+ * local timezone; an already-canonical value passes through. Blank
+ * stays blank so the builder can name it as missing — no timestamp
+ * is ever defaulted to "now".
+ *
+ * Fail-closed on impossible dates: components are validated against
+ * the real calendar (leap years included) before any `Date` is
+ * built, because `new Date('2027-02-30T10:00')` silently rolls
+ * over to 2 March — moving a source/as-of provenance timestamp by
+ * days. An invalid value is returned unchanged so the builder's
+ * canonical check refuses it by name instead of sending a moved
+ * date. A local wall time that does not exist (a daylight-saving
+ * gap) is refused the same way rather than shifted.
+ */
+export function toCanonicalTimestamp(raw) {
+    const trimmed = text(raw);
+    if (trimmed === '') return '';
+    const match = TIMESTAMP_PATTERN.exec(trimmed);
+    if (match === null) return trimmed;
+    const year = Number(match[1]);
+    const month = Number(match[2]);
+    const day = Number(match[3]);
+    const hour = Number(match[4]);
+    const minute = Number(match[5]);
+    const second = match[6] === undefined ? 0 : Number(match[6]);
+    const millisecond = match[7] === undefined ? 0 : Number(match[7].padEnd(3, '0'));
+    const zone = match[8];
+    const leapYear = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+    const maxDay = month === 2 && leapYear ? 29 : DAYS_IN_MONTH[month - 1];
+    if (
+        month < 1 ||
+        month > 12 ||
+        day < 1 ||
+        maxDay === undefined ||
+        day > maxDay ||
+        hour > 23 ||
+        minute > 59 ||
+        second > 59
+    ) {
+        return trimmed;
+    }
+    if (zone !== undefined && zone !== 'Z') {
+        const offsetHour = Number(zone.slice(1, 3));
+        const offsetMinute = Number(zone.slice(4, 6));
+        if (offsetHour > 23 || offsetMinute > 59) return trimmed;
+    }
+    if (zone !== undefined) {
+        // Components are real, so parsing cannot roll over.
+        const parsed = new Date(trimmed);
+        if (Number.isNaN(parsed.getTime())) return trimmed;
+        return parsed.toISOString();
+    }
+    const parsed = new Date(year, month - 1, day, hour, minute, second, millisecond);
+    if (year < 100) parsed.setFullYear(year);
+    if (
+        parsed.getFullYear() !== year ||
+        parsed.getMonth() !== month - 1 ||
+        parsed.getDate() !== day ||
+        parsed.getHours() !== hour ||
+        parsed.getMinutes() !== minute ||
+        parsed.getSeconds() !== second ||
+        parsed.getMilliseconds() !== millisecond
+    ) {
+        return trimmed;
+    }
+    return parsed.toISOString();
+}
+
+function isCanonicalTimestamp(value) {
+    const parsed = new Date(value);
+    return !Number.isNaN(parsed.getTime()) && parsed.toISOString() === value;
+}
+
+function buildSource(raw, label, errors) {
+    const sourceName = text(raw?.sourceName);
+    const sourceTimestamp = toCanonicalTimestamp(raw?.sourceTimestamp);
+    const sourceReference = text(raw?.sourceReference);
+    if (sourceName === '') errors.push(`${label}: source name is required.`);
+    if (sourceTimestamp === '') {
+        errors.push(`${label}: source timestamp is required.`);
+    } else if (!isCanonicalTimestamp(sourceTimestamp)) {
+        errors.push(`${label}: source timestamp must be a valid date and time.`);
+    }
+    if (sourceName === '' || sourceTimestamp === '') return undefined;
+    return sourceReference === ''
+        ? { sourceName, sourceTimestamp }
+        : { sourceName, sourceTimestamp, sourceReference };
+}
+
+function buildSeries(raw, label, errors) {
+    const trimmed = text(raw);
+    if (trimmed === '') return undefined;
+    const points = [];
+    for (const line of trimmed.split('\n')) {
+        const entry = line.trim();
+        if (entry === '') continue;
+        const comma = entry.lastIndexOf(',');
+        const period = comma === -1 ? '' : entry.slice(0, comma).trim();
+        const valueText = comma === -1 ? '' : entry.slice(comma + 1).trim();
+        const value = valueText === '' ? Number.NaN : Number(valueText);
+        if (period === '' || !Number.isFinite(value)) {
+            errors.push(`${label}: each line must be "period, value"; "${entry}" was not sent.`);
+            return undefined;
+        }
+        points.push({ period, value });
+    }
+    return points.length === 0 ? undefined : points;
+}
+
+/**
+ * Build the exact API body from form state, or collect every named
+ * problem. Pure: no defaults are filled in, blank financial inputs
+ * are omitted (missing), explicit zeros are kept, caller order is
+ * preserved, and unsupported metrics are refused here as well as by
+ * the server.
+ */
+export function buildResearchScreenRequest(form) {
+    const errors = [];
+    const criteriaSetId = text(form?.criteriaSetId);
+    if (criteriaSetId === '') errors.push('Criteria set name is required.');
+    const versionText = text(form?.criteriaVersion);
+    const version = versionText === '' ? Number.NaN : Number(versionText);
+    if (!Number.isSafeInteger(version) || version < 1) {
+        errors.push(
+            'Criteria set version must be a positive whole number you choose; bump it whenever a threshold changes.',
+        );
+    }
+    const rawCriteria = Array.isArray(form?.criteria) ? form.criteria : [];
+    if (rawCriteria.length === 0) {
+        errors.push('Add at least one criterion; no default criteria set is supplied.');
+    }
+    if (rawCriteria.length > MAX_RESEARCH_SCREEN_CRITERIA) {
+        errors.push(
+            `At most ${String(MAX_RESEARCH_SCREEN_CRITERIA)} criteria are supported per set.`,
+        );
+    }
+    const seenCriterionIds = new Set();
+    const criteria = rawCriteria.map((raw, index) => {
+        const label = `Criterion ${String(index + 1)}`;
+        const id = text(raw?.id);
+        if (id === '') errors.push(`${label}: criterion id is required.`);
+        if (id !== '' && seenCriterionIds.has(id)) {
+            errors.push(`${label}: criterion id "${id}" is duplicated.`);
+        }
+        seenCriterionIds.add(id);
+        const metric = text(raw?.metric);
+        if (!METRIC_IDS.has(metric)) {
+            errors.push(
+                `${label}: metric "${metric}" is not supported by the existing financial-statement model and is refused rather than estimated.`,
+            );
+        }
+        const operator = text(raw?.operator);
+        if (operator !== 'at-least' && operator !== 'at-most') {
+            errors.push(`${label}: operator must be "at least" or "at most".`);
+        }
+        const threshold = parseFiniteNumber(raw?.threshold, `${label} threshold`, errors);
+        if (threshold === undefined && text(raw?.threshold) === '') {
+            errors.push(
+                `${label}: threshold is required; no default threshold is supplied. ` +
+                    "Use the metric's own units (0.15 means 15%, not 15).",
+            );
+        }
+        return { id, metric, operator, threshold };
+    });
+
+    const rawInstruments = Array.isArray(form?.instruments) ? form.instruments : [];
+    if (rawInstruments.length === 0) {
+        errors.push('Add at least one instrument; no instrument list is supplied for you.');
+    }
+    if (rawInstruments.length > MAX_RESEARCH_SCREEN_INSTRUMENTS) {
+        errors.push(
+            `At most ${String(MAX_RESEARCH_SCREEN_INSTRUMENTS)} instruments are supported per batch.`,
+        );
+    }
+    const seenInstrumentIds = new Set();
+    const instruments = rawInstruments.map((raw, index) => {
+        const label = `Instrument ${String(index + 1)}`;
+        const instrumentId = text(raw?.instrumentId);
+        if (instrumentId === '') errors.push(`${label}: instrument id is required.`);
+        if (instrumentId !== '' && seenInstrumentIds.has(instrumentId)) {
+            errors.push(`${label}: instrument id "${instrumentId}" is duplicated.`);
+        }
+        seenInstrumentIds.add(instrumentId);
+        const name = text(raw?.name);
+        const asOf = toCanonicalTimestamp(raw?.asOf);
+        if (asOf === '') {
+            errors.push(`${label}: as-of timestamp is required.`);
+        } else if (!isCanonicalTimestamp(asOf)) {
+            errors.push(`${label}: as-of timestamp must be a valid date and time.`);
+        }
+        const source = buildSource(raw, label, errors);
+        const financials = {};
+        const rawFinancials =
+            raw?.financials !== null && typeof raw?.financials === 'object' ? raw.financials : {};
+        for (const [field, value] of Object.entries(rawFinancials)) {
+            if (!FINANCIAL_FIELD_IDS.has(field)) {
+                errors.push(
+                    `${label}: financial input "${field}" is not part of the existing model and was not sent.`,
+                );
+                continue;
+            }
+            const definition = RESEARCH_SCREENING_FINANCIAL_FIELDS.find(
+                (entry) => entry.id === field,
+            );
+            const parsed =
+                definition.kind === 'series'
+                    ? buildSeries(value, `${label} ${definition.label}`, errors)
+                    : parseFiniteNumber(value, `${label} ${definition.label}`, errors);
+            if (parsed !== undefined) financials[field] = parsed;
+        }
+        const metricSources = {};
+        const seenOverrideMetrics = new Set();
+        const rawOverrides = Array.isArray(raw?.metricSources) ? raw.metricSources : [];
+        for (const override of rawOverrides) {
+            const metric = text(override?.metric);
+            const touched =
+                metric !== '' ||
+                text(override?.sourceName) !== '' ||
+                text(override?.sourceTimestamp) !== '' ||
+                text(override?.sourceReference) !== '';
+            if (!touched) continue;
+            if (!METRIC_IDS.has(metric)) {
+                errors.push(
+                    `${label}: per-metric source override names unsupported metric "${metric}".`,
+                );
+                continue;
+            }
+            if (seenOverrideMetrics.has(metric)) {
+                errors.push(
+                    `${label}: per-metric source override for "${metric}" is duplicated; ` +
+                        'keep one override per metric so no source is silently dropped.',
+                );
+                continue;
+            }
+            seenOverrideMetrics.add(metric);
+            const overrideSource = buildSource(
+                override,
+                `${label} source override for ${metric}`,
+                errors,
+            );
+            if (overrideSource !== undefined) metricSources[metric] = overrideSource;
+        }
+        const instrument = { instrumentId, asOf, source, financials };
+        if (name !== '') instrument.name = name;
+        if (Object.keys(metricSources).length > 0) instrument.metricSources = metricSources;
+        return instrument;
+    });
+
+    if (errors.length > 0) return { ok: false, errors };
+    return {
+        ok: true,
+        body: {
+            criteriaSet: { id: criteriaSetId, version, criteria },
+            instruments,
+        },
+    };
+}
+
+/**
+ * Format an actual/threshold pair so the rendered text can never
+ * show them as equal when they differ (same rule as the package
+ * explanation): 6 significant digits, full precision when that
+ * rounding would collide.
+ */
+export function formatScreenValuePair(actual, threshold) {
+    const short = (value) => String(Number(value.toPrecision(6)));
+    const actualText = short(actual);
+    const thresholdText = short(threshold);
+    if (actual !== threshold && actualText === thresholdText) {
+        return { actualText: String(actual), thresholdText: String(threshold) };
+    }
+    return { actualText, thresholdText };
+}
+
+const OUTCOME_LABELS = Object.freeze({
+    'all-criteria-pass': 'All criteria met',
+    'criteria-not-met': 'Criteria not met',
+    'incomplete-missing-data': 'Incomplete — missing data',
+});
+
+const STATUS_LABELS = Object.freeze({
+    pass: 'Pass',
+    fail: 'Fail',
+    missing: 'Missing — not evaluated',
+});
+
+/**
+ * View model for one server report. Caller order is the report's
+ * order; a missing criterion's actual value renders as missing
+ * text, never 0, and the server explanation/limitations pass
+ * through verbatim.
+ */
+export function researchScreenReportView(report) {
+    return {
+        instrumentId: report.instrumentId,
+        name: report.name ?? null,
+        asOf: report.asOf,
+        criteriaSetId: report.criteriaSetId,
+        criteriaVersion: report.criteriaVersion,
+        outcome: report.outcome,
+        outcomeLabel: OUTCOME_LABELS[report.outcome] ?? report.outcome,
+        counts: report.counts,
+        limitations: [...report.limitations],
+        rows: report.criteria.map((criterion) => {
+            const missing = criterion.status === 'missing' || criterion.actualValue === null;
+            const pair = missing
+                ? null
+                : formatScreenValuePair(criterion.actualValue, criterion.threshold);
+            return {
+                criterionId: criterion.criterionId,
+                metric: criterion.metric,
+                label: criterion.label,
+                status: criterion.status,
+                statusLabel: STATUS_LABELS[criterion.status] ?? criterion.status,
+                operatorText: criterion.operator === 'at-least' ? 'at least' : 'at most',
+                actualText: missing ? 'Missing — cannot compute' : pair.actualText,
+                thresholdText: missing
+                    ? String(Number(criterion.threshold.toPrecision(6)))
+                    : pair.thresholdText,
+                missingInputs: [...criterion.missingInputs],
+                unavailableReason: criterion.unavailableReason ?? null,
+                sourceText:
+                    `${criterion.source.sourceName} · ${criterion.source.sourceTimestamp}` +
+                    (criterion.source.sourceReference
+                        ? ` · ${criterion.source.sourceReference}`
+                        : ''),
+                explanation: criterion.explanation,
+            };
+        }),
+    };
+}
+
+/**
+ * POST the built body to the existing route. A refusal surfaces the
+ * server's reason unchanged plus the all-or-nothing statement; a
+ * response that is not the advisory report shape is refused rather
+ * than rendered.
+ */
+export async function runResearchScreen(body, fetchImpl = globalThis.fetch) {
+    let response;
+    try {
+        response = await fetchImpl(RESEARCH_SCREENING_ENDPOINT, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body),
+        });
+    } catch (error) {
+        throw new Error(
+            `Screening request could not be sent (${error.message}). ${RESEARCH_SCREENING_COPY.batchHonesty}`,
+            { cause: error },
+        );
+    }
+    let payload;
+    try {
+        payload = await response.json();
+    } catch {
+        throw new Error(
+            `Screening response was not readable JSON. ${RESEARCH_SCREENING_COPY.batchHonesty}`,
+        );
+    }
+    if (!response.ok) {
+        const reason =
+            typeof payload?.error === 'string' && payload.error !== ''
+                ? payload.error
+                : `Request refused (HTTP ${String(response.status)}).`;
+        throw new Error(`${reason} ${RESEARCH_SCREENING_COPY.batchHonesty}`);
+    }
+    if (payload?.advisoryOnly !== true || !Array.isArray(payload?.screenReports)) {
+        throw new Error(
+            'Screening response did not carry the expected advisory report shape and was not rendered.',
+        );
+    }
+    return payload.screenReports.map((report) => researchScreenReportView(report));
+}
+
+const WORKSPACE_CSS = `
+.research-screening-workspace{box-sizing:border-box;max-width:100%;color:var(--pfo-color-ink);font-family:var(--pfo-font-family);overflow-wrap:anywhere}
+.research-screening-workspace *{box-sizing:border-box}
+.research-screening-workspace .rs-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:12px}
+.research-screening-workspace label{display:grid;gap:4px;font-size:12px;color:var(--pfo-color-muted)}
+.research-screening-workspace input,.research-screening-workspace select,.research-screening-workspace textarea{width:100%;max-width:100%;min-height:40px;padding:8px;border:1px solid var(--pfo-color-line-strong);border-radius:var(--pfo-radius-medium);background:var(--pfo-color-panel);color:var(--pfo-color-ink);font:inherit}
+.research-screening-workspace :focus-visible{outline:3px solid var(--pfo-color-focus-ring);outline-offset:2px}
+.research-screening-workspace button{min-height:40px;padding:8px 16px;border:1px solid var(--pfo-color-accent);border-radius:var(--pfo-radius-medium);background:var(--pfo-color-accent-soft);color:var(--pfo-color-ink);font:inherit;cursor:pointer}
+.research-screening-workspace fieldset{border:1px solid var(--pfo-color-line);border-radius:var(--pfo-radius-large);padding:16px;margin:16px 0;min-width:0}
+.research-screening-workspace .rs-note{color:var(--pfo-color-muted)}
+.research-screening-workspace .rs-status{display:inline-block;padding:2px 8px;border:1px solid var(--pfo-color-line-strong);border-radius:var(--pfo-radius-medium);font-weight:700}
+.research-screening-workspace .rs-status-pass{background:var(--pfo-color-success-soft)}
+.research-screening-workspace .rs-status-fail{background:var(--pfo-color-danger-soft)}
+.research-screening-workspace .rs-status-missing{background:var(--pfo-color-warning-soft);border-style:dotted}
+.research-screening-workspace .rs-table-wrap{overflow-x:auto;max-width:100%}
+.research-screening-workspace table{border-collapse:collapse;width:100%}
+.research-screening-workspace th,.research-screening-workspace td{border-bottom:1px solid var(--pfo-color-line);padding:8px;text-align:left;vertical-align:top}
+.research-screening-workspace .rs-error{color:var(--pfo-color-danger)}
+`;
+
+function element(tag, className, textContent) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (textContent !== undefined) node.textContent = textContent;
+    return node;
+}
+
+function labelledInput(labelText, input) {
+    const label = element('label', null, labelText);
+    label.append(input);
+    return label;
+}
+
+function textInput(placeholder) {
+    const input = element('input');
+    input.type = 'text';
+    if (placeholder) input.placeholder = placeholder;
+    return input;
+}
+
+function metricSelect() {
+    const select = element('select');
+    const blank = element('option', null, 'Choose a metric you want to screen on');
+    blank.value = '';
+    select.append(blank);
+    for (const metric of RESEARCH_SCREENING_METRICS) {
+        const option = element('option', null, metric.label);
+        option.value = metric.id;
+        select.append(option);
+    }
+    return select;
+}
+
+/**
+ * Mount the screening workspace into `root`. All state lives in the
+ * form controls; nothing is persisted and no figure is prefilled.
+ * Results focus moves to the results region so keyboard and screen
+ * reader users land on the outcome of a run.
+ */
+export function mountResearchScreeningWorkspace(root, { fetchImpl } = {}) {
+    root.classList.add('research-screening-workspace');
+    root.replaceChildren();
+    const style = element('style');
+    style.textContent = renderDesignTokenCss('.research-screening-workspace') + WORKSPACE_CSS;
+    root.append(style);
+
+    root.append(element('h2', null, RESEARCH_SCREENING_COPY.heading));
+    root.append(element('p', 'rs-note', RESEARCH_SCREENING_COPY.emptyState));
+    root.append(element('p', 'rs-note', RESEARCH_SCREENING_COPY.callerData));
+    root.append(element('p', 'rs-note', RESEARCH_SCREENING_COPY.missingNote));
+    root.append(element('p', 'rs-note', RESEARCH_SCREENING_COPY.batchHonesty));
+    root.append(element('p', 'rs-note', RESEARCH_SCREENING_COPY.notRecommendation));
+
+    const unsupported = element('fieldset');
+    unsupported.append(element('legend', null, 'Criteria that are unavailable'));
+    for (const entry of RESEARCH_SCREENING_UNSUPPORTED) {
+        unsupported.append(element('p', 'rs-note', `${entry.label}: ${entry.reason}`));
+    }
+    root.append(unsupported);
+
+    const setFieldset = element('fieldset');
+    setFieldset.append(element('legend', null, 'Your criteria set'));
+    const setGrid = element('div', 'rs-grid');
+    const setIdInput = textInput('Your name for this criteria set');
+    const setVersionInput = textInput('Your version number, e.g. 1');
+    setVersionInput.inputMode = 'numeric';
+    setGrid.append(
+        labelledInput('Criteria set name', setIdInput),
+        labelledInput('Criteria set version (yours)', setVersionInput),
+    );
+    setFieldset.append(setGrid);
+    const criteriaList = element('div');
+    setFieldset.append(criteriaList);
+    const addCriterionButton = element('button', null, 'Add criterion');
+    addCriterionButton.type = 'button';
+    setFieldset.append(addCriterionButton);
+    root.append(setFieldset);
+
+    function addCriterionRow() {
+        const row = element('div', 'rs-grid');
+        row.dataset.criterionRow = 'true';
+        const idInput = textInput('Your id for this criterion');
+        idInput.dataset.field = 'id';
+        const metric = metricSelect();
+        metric.dataset.field = 'metric';
+        const operator = element('select');
+        operator.dataset.field = 'operator';
+        for (const [value, label] of [
+            ['', 'Choose at least / at most'],
+            ['at-least', 'At least'],
+            ['at-most', 'At most'],
+        ]) {
+            const option = element('option', null, label);
+            option.value = value;
+            operator.append(option);
+        }
+        const threshold = textInput('Your threshold, e.g. 0.15 for 15%');
+        threshold.dataset.field = 'threshold';
+        threshold.inputMode = 'decimal';
+        const remove = element('button', null, 'Remove criterion');
+        remove.type = 'button';
+        remove.addEventListener('click', () => row.remove());
+        row.append(
+            labelledInput('Criterion id', idInput),
+            labelledInput('Metric', metric),
+            labelledInput('Operator', operator),
+            labelledInput('Threshold (metric units)', threshold),
+            remove,
+        );
+        criteriaList.append(row);
+    }
+    addCriterionButton.addEventListener('click', addCriterionRow);
+    addCriterionRow();
+
+    const instrumentsFieldset = element('fieldset');
+    instrumentsFieldset.append(element('legend', null, 'Instruments and your figures'));
+    const instrumentsList = element('div');
+    instrumentsFieldset.append(instrumentsList);
+    const addInstrumentButton = element('button', null, 'Add instrument');
+    addInstrumentButton.type = 'button';
+    instrumentsFieldset.append(addInstrumentButton);
+    root.append(instrumentsFieldset);
+
+    function addInstrumentCard() {
+        const card = element('fieldset');
+        card.dataset.instrumentCard = 'true';
+        card.append(element('legend', null, 'Instrument'));
+        const grid = element('div', 'rs-grid');
+        const fields = {};
+        const definitions = [
+            ['instrumentId', 'Instrument id (yours)', 'text'],
+            ['name', 'Instrument name (optional)', 'text'],
+            ['asOf', 'As-of date and time', 'datetime-local'],
+            ['sourceName', 'Source name for these figures', 'text'],
+            ['sourceTimestamp', 'Source date and time', 'datetime-local'],
+            ['sourceReference', 'Source reference (optional)', 'text'],
+        ];
+        for (const [field, label, type] of definitions) {
+            const input = element('input');
+            input.type = type;
+            input.dataset.field = field;
+            fields[field] = input;
+            grid.append(labelledInput(label, input));
+        }
+        card.append(grid);
+        const financialGrid = element('div', 'rs-grid');
+        for (const definition of RESEARCH_SCREENING_FINANCIAL_FIELDS) {
+            const input =
+                definition.kind === 'series' ? element('textarea') : textInput('Blank = missing');
+            if (definition.kind !== 'series') input.inputMode = 'decimal';
+            input.dataset.financial = definition.id;
+            financialGrid.append(labelledInput(definition.label, input));
+        }
+        card.append(financialGrid);
+        const overrides = element('div');
+        card.append(
+            element(
+                'p',
+                'rs-note',
+                'Optional per-metric source override, for a figure dated differently ' +
+                    'from the rest (for example a price). Metrics without an override use the source above.',
+            ),
+        );
+        card.append(overrides);
+        const addOverride = element('button', null, 'Add per-metric source override');
+        addOverride.type = 'button';
+        addOverride.addEventListener('click', () => {
+            const row = element('div', 'rs-grid');
+            row.dataset.overrideRow = 'true';
+            const metric = metricSelect();
+            metric.dataset.field = 'metric';
+            row.append(labelledInput('Metric', metric));
+            for (const [field, label, type] of [
+                ['sourceName', 'Override source name', 'text'],
+                ['sourceTimestamp', 'Override source date and time', 'datetime-local'],
+                ['sourceReference', 'Override source reference (optional)', 'text'],
+            ]) {
+                const input = element('input');
+                input.type = type;
+                input.dataset.field = field;
+                row.append(labelledInput(label, input));
+            }
+            const remove = element('button', null, 'Remove override');
+            remove.type = 'button';
+            remove.addEventListener('click', () => row.remove());
+            row.append(remove);
+            overrides.append(row);
+        });
+        card.append(addOverride);
+        const removeInstrument = element('button', null, 'Remove instrument');
+        removeInstrument.type = 'button';
+        removeInstrument.addEventListener('click', () => card.remove());
+        card.append(removeInstrument);
+        instrumentsList.append(card);
+    }
+    addInstrumentButton.addEventListener('click', addInstrumentCard);
+    addInstrumentCard();
+
+    const runButton = element('button', null, 'Explain screen');
+    runButton.type = 'button';
+    const status = element('p', 'rs-note');
+    status.setAttribute('aria-live', 'polite');
+    const results = element('section');
+    results.tabIndex = -1;
+    results.setAttribute('aria-label', 'Screening results');
+    root.append(runButton, status, results);
+
+    function readForm() {
+        const criteria = [...criteriaList.querySelectorAll('[data-criterion-row]')].map((row) => ({
+            id: row.querySelector('[data-field="id"]').value,
+            metric: row.querySelector('[data-field="metric"]').value,
+            operator: row.querySelector('[data-field="operator"]').value,
+            threshold: row.querySelector('[data-field="threshold"]').value,
+        }));
+        const instruments = [...instrumentsList.querySelectorAll('[data-instrument-card]')].map(
+            (card) => {
+                const value = (field) => card.querySelector(`[data-field="${field}"]`).value;
+                const financials = {};
+                for (const input of card.querySelectorAll('[data-financial]')) {
+                    financials[input.dataset.financial] = input.value;
+                }
+                const metricSources = [...card.querySelectorAll('[data-override-row]')].map(
+                    (row) => ({
+                        metric: row.querySelector('[data-field="metric"]').value,
+                        sourceName: row.querySelector('[data-field="sourceName"]').value,
+                        sourceTimestamp: row.querySelector('[data-field="sourceTimestamp"]').value,
+                        sourceReference: row.querySelector('[data-field="sourceReference"]').value,
+                    }),
+                );
+                return {
+                    instrumentId: value('instrumentId'),
+                    name: value('name'),
+                    asOf: value('asOf'),
+                    sourceName: value('sourceName'),
+                    sourceTimestamp: value('sourceTimestamp'),
+                    sourceReference: value('sourceReference'),
+                    financials,
+                    metricSources,
+                };
+            },
+        );
+        return {
+            criteriaSetId: setIdInput.value,
+            criteriaVersion: setVersionInput.value,
+            criteria,
+            instruments,
+        };
+    }
+
+    function renderResults(views) {
+        results.replaceChildren();
+        results.append(element('h3', null, 'Results, in the order you entered them'));
+        results.append(element('p', 'rs-note', RESEARCH_SCREENING_COPY.notRecommendation));
+        for (const view of views) {
+            const section = element('section');
+            const title = view.name ? `${view.name} (${view.instrumentId})` : view.instrumentId;
+            section.append(element('h4', null, title));
+            section.append(
+                element(
+                    'p',
+                    null,
+                    `${view.outcomeLabel} · criteria set "${view.criteriaSetId}" ` +
+                        `version ${String(view.criteriaVersion)} · as of ${view.asOf} · ` +
+                        `${String(view.counts.pass)} pass, ${String(view.counts.fail)} fail, ` +
+                        `${String(view.counts.missing)} missing of ${String(view.counts.total)}`,
+                ),
+            );
+            const wrap = element('div', 'rs-table-wrap');
+            const table = element('table');
+            const head = element('tr');
+            for (const heading of [
+                'Criterion',
+                'Status',
+                'Actual',
+                'Your criterion',
+                'Missing inputs',
+                'Source',
+                'Explanation',
+            ]) {
+                head.append(element('th', null, heading));
+            }
+            table.append(head);
+            for (const row of view.rows) {
+                const tr = element('tr');
+                tr.append(element('td', null, `${row.label} (${row.criterionId})`));
+                const statusCell = element('td');
+                statusCell.append(
+                    element('span', `rs-status rs-status-${row.status}`, row.statusLabel),
+                );
+                tr.append(statusCell);
+                tr.append(element('td', null, row.actualText));
+                tr.append(element('td', null, `${row.operatorText} ${row.thresholdText}`));
+                tr.append(
+                    element(
+                        'td',
+                        null,
+                        row.missingInputs.length > 0
+                            ? row.missingInputs.join(', ')
+                            : 'None missing',
+                    ),
+                );
+                tr.append(element('td', null, row.sourceText));
+                tr.append(element('td', null, row.explanation));
+                table.append(tr);
+            }
+            wrap.append(table);
+            section.append(wrap);
+            const limitations = element('ul');
+            for (const limitation of view.limitations) {
+                limitations.append(element('li', null, limitation));
+            }
+            section.append(element('p', null, 'Limitations'), limitations);
+            results.append(section);
+        }
+        results.focus();
+    }
+
+    runButton.addEventListener('click', async () => {
+        const built = buildResearchScreenRequest(readForm());
+        if (!built.ok) {
+            results.replaceChildren();
+            const list = element('ul', 'rs-error');
+            for (const error of built.errors) list.append(element('li', null, error));
+            results.append(element('h3', null, 'Not sent — fix these first'), list);
+            status.textContent = 'Nothing was sent; the problems above name what is missing.';
+            results.focus();
+            return;
+        }
+        runButton.disabled = true;
+        status.textContent = 'Explaining your screen against your criteria…';
+        try {
+            const views = await runResearchScreen(built.body, fetchImpl);
+            renderResults(views);
+            status.textContent = 'Screen explained. Nothing was saved.';
+        } catch (error) {
+            results.replaceChildren();
+            results.append(
+                element('h3', null, 'Batch refused'),
+                element('p', 'rs-error', error.message),
+            );
+            status.textContent = 'The batch was refused; no partial results were produced.';
+            results.focus();
+        } finally {
+            runButton.disabled = false;
+        }
+    });
+
+    return { readForm };
+}
+
+if (typeof document !== 'undefined') {
+    const host = document.querySelector('[data-research-screening-workspace]');
+    if (host) mountResearchScreeningWorkspace(host);
+}
