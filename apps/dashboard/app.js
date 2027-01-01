@@ -5281,7 +5281,24 @@ primaryNavigation?.addEventListener('click', (event) => {
         || mobileNavToggle?.getAttribute('aria-expanded') !== 'true'
         || !event.target.closest?.('a')) return;
     setMobileNavigationOpen(false);
-    mobileNavToggle?.focus();
+    // The anchor's default fragment navigation runs after this
+    // handler and resets focus to <body> (the destination section
+    // is not focusable), so focusing the toggle synchronously here
+    // is undone by the navigation itself (CI journey step 1M timed
+    // out waiting for toggle focus). Defer until after navigation;
+    // preventScroll keeps the destination section in view instead
+    // of scrolling back to the toggle. Skip the rescue if the
+    // disclosure was reopened, the viewport crossed to desktop
+    // (toggle hidden; the crossing handler rescues focus), or the
+    // user has already moved focus somewhere deliberate.
+    requestAnimationFrame(() => {
+        const active = document.activeElement;
+        if (!mobileNavQuery.matches
+            || mobileNavToggle?.getAttribute('aria-expanded') === 'true'
+            || (active !== document.body
+                && !primaryNavigation?.contains(active))) return;
+        mobileNavToggle?.focus({ preventScroll: true });
+    });
 });
 document.addEventListener('keydown', (event) => {
     if (event.key !== 'Escape' || event.defaultPrevented || !mobileNavQuery.matches
@@ -5301,8 +5318,22 @@ document.addEventListener('focusin', (event) => {
     lastMobileNavFocus = (event.target === mobileNavToggle
         || primaryNavigation?.contains(event.target)) ? event.target : null;
 });
+// Clicking a non-focusable area outside the disclosure drops focus
+// to <body> without a focusin, which would leave a stale rescue
+// target for a later crossing to steal focus to. A pointerdown
+// outside the disclosure means the user has moved on, so forget
+// the recorded control. (focusout cannot distinguish that click
+// from the browser dropping focus when a crossing hides the
+// focused control, so it must not clear the record.)
+document.addEventListener('pointerdown', (event) => {
+    if (event.target !== mobileNavToggle
+        && !primaryNavigation?.contains(event.target)) {
+        lastMobileNavFocus = null;
+    }
+});
 mobileNavQuery.addEventListener('change', (event) => {
-    const active = document.activeElement === document.body
+    const focusDropped = document.activeElement === document.body;
+    const active = focusDropped
         ? lastMobileNavFocus : document.activeElement;
     setMobileNavigationOpen(false);
     if (!event.matches) {
@@ -5316,6 +5347,15 @@ mobileNavQuery.addEventListener('change', (event) => {
         // Crossing to mobile hides the (closed) nav list; a link
         // inside it must not keep focus while display:none.
         mobileNavToggle?.focus();
+    }
+    // Consume a dropped-focus record that did not move focus, so a
+    // later crossing cannot rescue to a control the user left long
+    // ago. When the rescue did move focus, its focusin has already
+    // recorded the new control (toggle or current destination),
+    // which the next crossing may still need; when focus never
+    // dropped, the record still describes the focused control.
+    if (focusDropped && lastMobileNavFocus === active) {
+        lastMobileNavFocus = null;
     }
 });
 window.addEventListener('pfo:cashflow-updated', () => { renderFinancialHealth(); scheduleDatabaseAutoSave(); });

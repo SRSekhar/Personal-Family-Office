@@ -76,4 +76,25 @@ describe('mobile navigation disclosure (A01-C10-01)', () => {
         // <body> before the change event fires.
         expect(app).toContain('lastMobileNavFocus');
     });
+
+    it('restores toggle focus after destination navigation, not during it', async () => {
+        const app = await readFile(new URL('./app.js', import.meta.url), 'utf8');
+        // Fragment navigation runs after the click handler and
+        // resets focus to <body>; a synchronous toggle focus in
+        // the handler is undone (first CI run of journey step 1M).
+        // The restore must be deferred past navigation and must
+        // not scroll away from the destination section.
+        expect(app).toContain('requestAnimationFrame(() => {');
+        expect(app).toContain('mobileNavToggle?.focus({ preventScroll: true })');
+    });
+
+    it('forgets a stale rescue target instead of stealing focus later', async () => {
+        const app = await readFile(new URL('./app.js', import.meta.url), 'utf8');
+        // Clicking a non-focusable area outside drops focus to
+        // <body> with no focusin; the recorded control must be
+        // forgotten then, and a dropped-focus record that did not
+        // move focus is consumed by the crossing that read it.
+        expect(app).toContain("document.addEventListener('pointerdown'");
+        expect(app).toContain('if (focusDropped && lastMobileNavFocus === active)');
+    });
 });

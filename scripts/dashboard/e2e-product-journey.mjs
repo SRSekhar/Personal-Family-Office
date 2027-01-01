@@ -832,14 +832,21 @@ try {
             await toggle.click();
             await waitExpanded(true);
             await recordsLink.click();
+            // Split waits, same assertions: a single conjunction
+            // timeout (the first CI run of this step) does not say
+            // which condition never held. Navigation state first,
+            // then toggle focus, which the app restores after the
+            // fragment navigation that would otherwise reset it.
             await mobile.waitForFunction(() => globalThis.location.hash === '#records'
                 && globalThis.document.querySelector('.nav-item[href="#records"]')
                     ?.getAttribute('aria-current') === 'page'
                 && globalThis.document.querySelector('#page-breadcrumb')
                     ?.textContent === 'Financial records'
                 && globalThis.document.querySelector('#mobile-nav-toggle')
-                    ?.getAttribute('aria-expanded') === 'false'
-                && globalThis.document.activeElement?.id === 'mobile-nav-toggle');
+                    ?.getAttribute('aria-expanded') === 'false');
+            await waitFocusOnToggle();
+            assert.equal(await activeId(), 'mobile-nav-toggle',
+                width + 'px: selecting a destination returns focus to the toggle');
             assert.equal(await nav.isHidden(), true,
                 width + 'px: selecting a destination closes the disclosure');
             assert.equal(await mobile.locator('#records').isVisible(), true,
