@@ -155,7 +155,7 @@ function run(mode) {
             ? `Balance at target age ${rupees(result.balanceAtTargetAgePaise)} vs target corpus ${rupees(result.targetCorpusAtTargetAgePaise)}`
             : `Ending balance at age ${result.simulationEndAgeYears.toFixed(1)} ${rupees(result.balanceAtTargetAgePaise)} ` +
                 `(run ended before target age ${input.targetAgeYears}) vs target corpus at target age ${rupees(result.targetCorpusAtTargetAgePaise)}`);
-        line(results, `Required starting monthly contribution for target age under the same assumptions: ${rupees(requiredMonthlyContributionForFire(input))} (simulation only)`);
+        line(results, `Required starting monthly contribution for target age: ${rupees(requiredMonthlyContributionForFire(input))} (under the same assumptions; simulation only)`);
         line(results, result.depletionAgeYears
             ? `Withdrawal phase depletes at age ${result.depletionAgeYears.toFixed(1)} under these assumptions.`
             : result.truncated
@@ -206,8 +206,8 @@ function run(mode) {
                 throw new Error('Name at least one scenario (A or B) with your return and inflation assumptions to compare.');
             }
             const compared = compareFireSimulationScenarios(input, scenarios);
-            line(results, 'Scenario comparison — your labelled assumptions only; labels are yours, so a scenario is ' +
-                'only "adverse" or "best" if you named and set it that way. No scenario is ranked or recommended. Simulation only.');
+            line(results, 'Scenario comparison — your labelled assumptions only; no scenario is ranked or recommended. Simulation only. ' +
+                'Labels are yours, so a scenario is only "adverse" or "best" if you named and set it that way.');
             renderTable(results, ['Scenario', 'Return', 'Inflation', 'FI age', 'Balance at target age', 'Depletion age'],
                 compared.map(({ name, result: r }, i) => [name,
                     `${(scenarios[i].expectedAnnualReturn * 100).toFixed(2)}%`,
