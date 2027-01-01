@@ -16,6 +16,9 @@ assumption is invented or applied, and it makes no recommendation.
   amount and date. All money is integer paise (INR).
 - **No double-counting**: earmarks claiming more than 100% of one asset
   are refused by default (`onOverAllocation: 'refuse'`, fail-closed).
+  The basis-point portion is checked on its own, so mixing in a
+  fixed-amount earmark or lacking a valuation does not let
+  basis-point claims beyond 100% through.
   With `'report'`, the excess is returned as an `asset-over-earmarked`
   conflict and only the recognised portion — allocated in caller
   priority order (high, medium, low, then earlier target date, then
@@ -25,9 +28,16 @@ assumption is invented or applied, and it makes no recommendation.
   arithmetic), scheduled contributions counted for whole calendar
   months to the target date (canonical `wholeMonthsBetween`), projected
   funding (earmarked value plus contributions, no returns), shortfall
-  at the target date, the no-return monthly pace that would close the
-  gap, and a status: `funded`, `on-track-by-contributions`,
-  `shortfall`, `overdue-shortfall`, or `unknown`.
+  at the target date, the total no-return monthly pace over the whole
+  months to the target date (before already-scheduled contributions,
+  not additional to them), and a status: `funded`,
+  `on-track-by-contributions`, `shortfall`, `overdue-shortfall`, or
+  `unknown`. A goal whose known recognised earmarks already meet its
+  target is `funded` even when another figure is unknown (the unknown
+  figures stay `null`); `on-track-by-contributions` must be read with
+  any `cashflow-overcommitted` conflict on those contributions.
+  Cash-flow segments follow the counted-month convention, so a
+  mid-month contribution start competes in that calendar month.
 - **Conflict detection**: `asset-over-earmarked`,
   `unverifiable-asset-allocation`, `missing-asset-valuation`,
   `cashflow-overcommitted` (goals competing for the same monthly cash

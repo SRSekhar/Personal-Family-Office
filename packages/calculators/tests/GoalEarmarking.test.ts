@@ -385,6 +385,103 @@ describe('analyzeGoalEarmarking missing data', () => {
     });
 });
 
+describe('analyzeGoalEarmarking review fixes', () => {
+    it('refuses over-100% basis points mixed with a fixed amount on an unvalued asset (P1)', () => {
+        const mixed: GoalEarmarkingInput = {
+            asOfDate: AS_OF,
+            goals: [EDUCATION, TRAVEL, { ...TRAVEL, id: 'car', name: 'Car' }],
+            assets: [{ id: 'unvalued', valuePaise: null }],
+            assetEarmarks: [
+                { assetId: 'unvalued', goalId: 'education', allocationBasisPoints: 7_000 },
+                { assetId: 'unvalued', goalId: 'travel', allocationBasisPoints: 7_000 },
+                { assetId: 'unvalued', goalId: 'car', amountPaise: 1 },
+            ],
+            contributionEarmarks: [],
+        };
+        expect(() => analyzeGoalEarmarking(mixed)).toThrow(/14000 basis points/);
+        const reported = analyzeGoalEarmarking({ ...mixed, onOverAllocation: 'report' });
+        expect(must(reported.assets[0]).claimedBasisPoints).toBe(14_000);
+        expect(
+            must(reported.conflicts.find((item) => item.kind === 'asset-over-earmarked')),
+        ).toMatchObject({ excessBasisPoints: 4_000, excessPaise: null });
+    });
+
+    it('paces over counted whole months on a one-month horizon (P1)', () => {
+        // 1 Mar -> 1 Apr is 31 days but one counted monthly
+        // contribution; pace must close the whole gap in that month.
+        const result = analyzeGoalEarmarking({
+            asOfDate: new Date(Date.UTC(2027, 2, 1)),
+            goals: [{ ...TRAVEL, targetDate: '2027-04-01' }],
+            assets: [{ id: 'cash', valuePaise: 100_000 }],
+            assetEarmarks: [{ assetId: 'cash', goalId: 'travel', amountPaise: 100_000 }],
+            contributionEarmarks: [],
+        });
+        expect(must(result.goals[0])).toMatchObject({
+            monthsToTarget: 1,
+            remainingPaise: 200_000,
+            monthlyPaceNeededPaise: 200_000,
+        });
+    });
+
+    it('includes a mid-month contribution start in that month segment (P2)', () => {
+        const result = analyzeGoalEarmarking({
+            asOfDate: AS_OF,
+            goals: [EDUCATION, TRAVEL],
+            assets: [],
+            assetEarmarks: [],
+            contributionEarmarks: [
+                { goalId: 'education', monthlyAmountPaise: 40_000, startDate: '2027-01-15' },
+                { goalId: 'travel', monthlyAmountPaise: 25_000, startDate: '2027-01-15' },
+            ],
+            monthlyCashflowPaise: 50_000,
+        });
+        const conflict = must(
+            result.conflicts.find((item) => item.kind === 'cashflow-overcommitted'),
+        );
+        expect(conflict).toMatchObject({
+            goalIds: ['education', 'travel'],
+            excessPaise: 15_000,
+            periodStart: '2027-01',
+        });
+        expect(result.totals.activeMonthlyContributionsPaise).toBe(65_000);
+    });
+
+    it('reports funded when known earmarks meet target despite unknowns (P2)', () => {
+        // Contribution plan omitted.
+        const omittedPlan = analyzeGoalEarmarking({
+            asOfDate: AS_OF,
+            goals: [TRAVEL],
+            assets: [{ id: 'cash', valuePaise: 400_000 }],
+            assetEarmarks: [{ assetId: 'cash', goalId: 'travel', amountPaise: 300_000 }],
+        });
+        expect(must(omittedPlan.goals[0])).toMatchObject({
+            status: 'funded',
+            projectedPaise: null,
+            scheduledContributionsPaise: null,
+        });
+        // Another earmarked asset unvalued; known subtotal meets target.
+        const unvaluedOther = analyzeGoalEarmarking({
+            asOfDate: AS_OF,
+            goals: [TRAVEL],
+            assets: [
+                { id: 'cash', valuePaise: 400_000 },
+                { id: 'unvalued', valuePaise: null },
+            ],
+            assetEarmarks: [
+                { assetId: 'cash', goalId: 'travel', amountPaise: 300_000 },
+                { assetId: 'unvalued', goalId: 'travel', allocationBasisPoints: 5_000 },
+            ],
+            contributionEarmarks: [],
+        });
+        expect(must(unvaluedOther.goals[0])).toMatchObject({
+            status: 'funded',
+            knownEarmarkedPaise: 300_000,
+            earmarkedPaise: null,
+            projectedPaise: null,
+        });
+    });
+});
+
 describe('analyzeGoalEarmarking validation', () => {
     it.each([
         ['no goals', { goals: [] }],

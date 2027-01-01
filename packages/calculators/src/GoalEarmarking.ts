@@ -47,6 +47,9 @@ export const GOAL_EARMARKING_ASSUMPTIONS: readonly string[] = [
     'Contributions are whole monthly amounts counted for whole calendar months from the later of the as-of date and the contribution start date to the earlier of the contribution end date and the goal target date, with no annual growth.',
     'Priority order is high, then medium, then low, then earlier target date, then goal id. It shows how scarce asset value and cash flow would be absorbed; it is not a recommendation.',
     'Missing valuations, an omitted contribution plan, and unknown cash-flow capacity are reported as unknown (null), never as zero.',
+    'monthlyPaceNeededPaise is the total no-return monthly pace over the whole months to the target date, before already-scheduled contributions; it is not an additional amount on top of them.',
+    'A goal whose known recognised earmarks already meet its target is funded even when another earmark or the contribution plan is unknown; unknown figures stay null.',
+    'Cash-flow conflict segments follow the counted-month convention: a contribution competes in the calendar month its counted window starts and for each counted whole month after that.',
 ];
 
 export interface EarmarkingGoal {
@@ -121,6 +124,14 @@ export interface GoalEarmarkingInput {
     readonly onOverAllocation?: 'refuse' | 'report';
 }
 
+/**
+ * Funding status. `funded` / `on-track-by-contributions` are also
+ * reported when the known recognised subtotal (plus known scheduled
+ * contributions) already proves the target, even if another figure is
+ * unknown. `on-track-by-contributions` describes arithmetic only: if
+ * those contributions over-commit monthly cash flow, a separate
+ * `cashflow-overcommitted` conflict says so and must be read with it.
+ */
 export type GoalFundingStatus =
     'funded' | 'on-track-by-contributions' | 'shortfall' | 'overdue-shortfall' | 'unknown';
 
@@ -159,9 +170,13 @@ export interface GoalFundingAnalysis {
     /** Target minus projected funding at the target date, floored at zero, or null when unknown. */
     readonly shortfallAtTargetPaise: number | null;
     /**
-     * Whole-paise monthly pace that would close the remaining gap by the
-     * target date with no returns (canonical goal-progress pace, rounded
-     * up), or null when unknown or the target date is not in the future.
+     * Whole-paise TOTAL monthly pace that would close the remaining gap
+     * by the target date with no returns: remaining amount divided by
+     * the whole months to the target date (the same counted-month
+     * convention as scheduled contributions), rounded up. It is the
+     * total pace before already-scheduled contributions, not an
+     * additional amount on top of them. Null when the earmarked value
+     * is unknown, or when no whole month remains and a gap remains.
      */
     readonly monthlyPaceNeededPaise: number | null;
     readonly monthsToTarget: number;
@@ -173,8 +188,13 @@ export interface AssetEarmarkingAnalysis {
     readonly assetId: string;
     readonly label: string | null;
     readonly valuePaise: number | null;
-    /** Total basis points claimed, or null when any earmark is a fixed amount. */
-    readonly claimedBasisPoints: number | null;
+    /**
+     * Basis-point portion claimed, summed over basis-point earmarks
+     * only (0 when none). Fixed-amount earmarks are not converted;
+     * the basis-point portion alone must stay within 10000 even when
+     * mixed with fixed amounts or the asset is unvalued.
+     */
+    readonly claimedBasisPoints: number;
     readonly knownClaimedPaise: number;
     readonly recognisedPaise: number | null;
     /** Value not earmarked to any goal, or null when the value is unknown. */
@@ -256,6 +276,8 @@ interface ValidatedContribution {
     readonly start: Date;
     readonly end: Date;
     readonly countedMonths: number;
+    /** Month index (from the as-of month) of the first counted month. */
+    readonly firstCountedMonthIndex: number;
     readonly activeAtAsOf: boolean;
     readonly outsideWindow: boolean;
 }
@@ -301,9 +323,13 @@ export function analyzeGoalEarmarking(input: GoalEarmarkingInput): GoalEarmarkin
         const allBasisPoints = assetEarmarks.every(
             (earmark) => earmark.allocationBasisPoints !== undefined,
         );
-        const claimedBasisPoints = allBasisPoints
-            ? assetEarmarks.reduce((sum, earmark) => sum + (earmark.allocationBasisPoints ?? 0), 0)
-            : null;
+        // The basis-point portion is always summed on its own (review
+        // P1): mixing in a fixed amount, or lacking a valuation, must
+        // not let basis-point claims beyond 100% escape refusal.
+        const claimedBasisPoints = assetEarmarks.reduce(
+            (sum, earmark) => sum + (earmark.allocationBasisPoints ?? 0),
+            0,
+        );
 
         let knownClaimedPaise = 0;
         let recognisedTotal = 0;
@@ -359,15 +385,13 @@ export function analyzeGoalEarmarking(input: GoalEarmarkingInput): GoalEarmarkin
             });
         }
 
-        const excessBasisPoints =
-            claimedBasisPoints === null ? null : Math.max(0, claimedBasisPoints - 10_000);
-        const overEarmarked =
-            (excessBasisPoints !== null && excessBasisPoints > 0) || excessPaise > 0;
+        const excessBasisPoints = Math.max(0, claimedBasisPoints - 10_000);
+        const overEarmarked = excessBasisPoints > 0 || excessPaise > 0;
         if (overEarmarked) {
             if (onOverAllocation === 'refuse') {
                 throw new RangeError(
                     `Asset "${asset.id}" is earmarked beyond 100%: ` +
-                        (excessBasisPoints !== null && excessBasisPoints > 0
+                        (excessBasisPoints > 0
                             ? `${String(claimedBasisPoints)} basis points claimed across goals ${goalIds.join(', ')}.`
                             : `${String(knownClaimedPaise)} paise claimed against a value of ${String(asset.valuePaise)} paise across goals ${goalIds.join(', ')}.`),
                 );
@@ -492,10 +516,16 @@ export function analyzeGoalEarmarking(input: GoalEarmarkingInput): GoalEarmarkin
             progressPercent = progress.progressPercent;
             remainingPaise = progress.amountRemaining;
             excessAboveTargetPaise = Math.max(0, earmarkedPaise - goal.targetAmountPaise);
+            // Pace uses this module's counted whole months (review
+            // P1), not the canonical calculator's average-month
+            // horizon, which can count a 31-day horizon as two
+            // months while only one monthly contribution fits.
             monthlyPaceNeededPaise =
-                progress.monthlyContributionNeeded === null
-                    ? null
-                    : Math.ceil(progress.monthlyContributionNeeded);
+                remainingPaise === 0
+                    ? 0
+                    : monthsToTarget > 0
+                      ? Math.ceil(remainingPaise / monthsToTarget)
+                      : null;
             if (excessAboveTargetPaise > 0) {
                 conflicts.push({
                     kind: 'earmarked-above-target',
@@ -530,13 +560,20 @@ export function analyzeGoalEarmarking(input: GoalEarmarkingInput): GoalEarmarkin
             });
         }
 
+        // Proven funding is not erased by an unknown elsewhere
+        // (review fix): the known recognised subtotal is real money
+        // already earmarked, so meeting the target on known figures
+        // alone is funded/on-track even when another earmark is
+        // unvalued or the contribution plan was omitted. The unknown
+        // figures themselves stay null above.
         const status: GoalFundingStatus =
-            earmarkedPaise === null || projectedPaise === null
-                ? 'unknown'
-                : earmarkedPaise >= goal.targetAmountPaise
-                  ? 'funded'
-                  : projectedPaise >= goal.targetAmountPaise
-                    ? 'on-track-by-contributions'
+            knownEarmarkedPaise >= goal.targetAmountPaise
+                ? 'funded'
+                : scheduledContributionsPaise !== null &&
+                    knownEarmarkedPaise + scheduledContributionsPaise >= goal.targetAmountPaise
+                  ? 'on-track-by-contributions'
+                  : earmarkedPaise === null || projectedPaise === null
+                    ? 'unknown'
                     : isOverdue
                       ? 'overdue-shortfall'
                       : 'shortfall';
@@ -585,7 +622,7 @@ export function analyzeGoalEarmarking(input: GoalEarmarkingInput): GoalEarmarkin
                 periodEnd: null,
             });
         } else {
-            conflicts.push(...cashflowConflicts(asOf, goals, contributions, monthlyCashflowPaise));
+            conflicts.push(...cashflowConflicts(asOf, contributions, monthlyCashflowPaise));
         }
     }
 
@@ -707,23 +744,13 @@ function buildCashflowAllocations(
  */
 function cashflowConflicts(
     asOf: Date,
-    goals: readonly ValidatedGoal[],
     contributions: readonly ValidatedContribution[],
     monthlyCashflowPaise: number,
 ): GoalEarmarkingConflict[] {
-    const goalById = new Map(goals.map((goal) => [goal.id, goal]));
     const horizonMonths = Math.max(
         0,
-        ...contributions.map((contribution) =>
-            wholeMonthsBetween(
-                asOf,
-                new Date(
-                    Math.min(
-                        contribution.end.getTime(),
-                        requireGoal(goalById, contribution.goalId).target.getTime(),
-                    ),
-                ),
-            ),
+        ...contributions.map(
+            (contribution) => contribution.firstCountedMonthIndex + contribution.countedMonths,
         ),
     );
     if (horizonMonths > MAX_PLANNING_MONTHS) {
@@ -740,23 +767,15 @@ function cashflowConflicts(
     }
     const segments: Segment[] = [];
     for (let month = 0; month < horizonMonths; month += 1) {
-        const monthStart = addMonths(asOf, month);
-        const monthEnd = addMonths(asOf, month + 1);
-        const active = contributions.filter((contribution) => {
-            const windowStart = new Date(Math.max(asOf.getTime(), contribution.start.getTime()));
-            const windowEnd = new Date(
-                Math.min(
-                    contribution.end.getTime(),
-                    requireGoal(goalById, contribution.goalId).target.getTime(),
-                ),
-            );
-            // A contribution counts for a month when its counted window
-            // covers that whole month (whole-month convention).
-            return (
-                windowStart.getTime() <= monthStart.getTime() &&
-                windowEnd.getTime() >= monthEnd.getTime()
-            );
-        });
+        // Activity follows the counted-month convention (review fix):
+        // a contribution starting mid-month competes in that calendar
+        // month and for each counted whole month, exactly the months
+        // its scheduled total credits.
+        const active = contributions.filter(
+            (contribution) =>
+                month >= contribution.firstCountedMonthIndex &&
+                month < contribution.firstCountedMonthIndex + contribution.countedMonths,
+        );
         const committedPaise = active.reduce((sum, item) => sum + item.monthlyAmountPaise, 0);
         if (committedPaise <= monthlyCashflowPaise) {
             continue;
@@ -967,13 +986,17 @@ function validateContributions(
                 `Contribution horizon must not exceed ${String(MAX_PLANNING_MONTHS)} months.`,
             );
         }
+        const firstCountedMonthIndex = Math.max(0, wholeMonthsBetween(asOf, windowStart));
         return {
             goalId: contribution.goalId,
             monthlyAmountPaise: contribution.monthlyAmountPaise,
             start,
             end,
             countedMonths,
-            activeAtAsOf: countedMonths > 0 && start.getTime() <= asOf.getTime(),
+            firstCountedMonthIndex,
+            // Active in the as-of month when its first counted month
+            // is the as-of month, including a mid-month start.
+            activeAtAsOf: countedMonths > 0 && firstCountedMonthIndex === 0,
             outsideWindow: windowEnd.getTime() <= windowStart.getTime(),
         };
     });
