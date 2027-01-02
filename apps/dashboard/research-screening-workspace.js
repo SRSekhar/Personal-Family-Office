@@ -26,6 +26,14 @@
  * - Live market/fundamental data stays gated (WP30-18): figures are
  *   caller-supplied with source name, timestamp and reference, and
  *   per-metric source overrides pass through verbatim.
+ * - Own-data mode (Phase 3 N7-A, ruling D-N7 A): recorded household
+ *   holdings are adapted into the same instrument shape with their
+ *   recorded source, basis and as-of carried verbatim. A recorded
+ *   holding carries a recorded value, not financial-statement
+ *   inputs, so no statement figure is derived from it: every
+ *   screened metric stays missing with its inputs named, distinct
+ *   from zero and from fail. Criteria are session-only in both
+ *   modes — nothing is saved, and no criteria set is persisted.
  *
  * Shell discipline: this module touches no shell file. The shell
  * slice mounts it by adding a host element carrying
@@ -36,7 +44,6 @@
  * only design-token variables (no hard-coded colours), with 320px
  * containment and a visible focus ring.
  */
-
 
 export const RESEARCH_SCREENING_ENDPOINT = '/api/v1/research/screen-explainability';
 
@@ -138,6 +145,19 @@ export const RESEARCH_SCREENING_COPY = Object.freeze({
     missingNote:
         'Leave a financial input blank when you do not have it: blank stays missing ' +
         'and is never treated as zero. Enter 0 only when the figure is actually zero.',
+    ownData:
+        'Own recorded holdings mode screens the holdings recorded in your household ' +
+        'records, in the order they are recorded, with each recorded source, basis ' +
+        'and as-of shown beside it. Nothing is fetched and no recorded value is ' +
+        'turned into a financial-statement figure.',
+    ownDataMissing:
+        'Your household records do not record financial-statement inputs for these ' +
+        'holdings, so every screened metric is missing with its inputs named — ' +
+        'missing is not zero and not a fail. Use caller-supplied figures mode to ' +
+        'enter statement figures from your own sources.',
+    sessionCriteria:
+        'Criteria live in this session only: they are not saved, and reopening this ' +
+        'screen starts from an empty builder again.',
 });
 
 const METRIC_IDS = new Set(RESEARCH_SCREENING_METRICS.map((metric) => metric.id));
@@ -289,8 +309,7 @@ function buildSeries(raw, label, errors) {
  * preserved, and unsupported metrics are refused here as well as by
  * the server.
  */
-export function buildResearchScreenRequest(form) {
-    const errors = [];
+function buildCriteriaSet(form, errors) {
     const criteriaSetId = text(form?.criteriaSetId);
     if (criteriaSetId === '') errors.push('Criteria set name is required.');
     const versionText = text(form?.criteriaVersion);
@@ -337,6 +356,12 @@ export function buildResearchScreenRequest(form) {
         }
         return { id, metric, operator, threshold };
     });
+    return { id: criteriaSetId, version, criteria };
+}
+
+export function buildResearchScreenRequest(form) {
+    const errors = [];
+    const criteriaSet = buildCriteriaSet(form, errors);
 
     const rawInstruments = Array.isArray(form?.instruments) ? form.instruments : [];
     if (rawInstruments.length === 0) {
@@ -425,10 +450,194 @@ export function buildResearchScreenRequest(form) {
     return {
         ok: true,
         body: {
-            criteriaSet: { id: criteriaSetId, version, criteria },
+            criteriaSet,
             instruments,
         },
     };
+}
+
+const OWN_HOLDING_BASES = new Set(['verified', 'manual-estimate', 'demo', 'fixture']);
+const OWN_HOLDING_OWNERSHIP_BASES = new Set(['actual', 'beneficial']);
+const OWN_HOLDING_UNTRUSTED_BASES = new Set(['demo', 'fixture']);
+
+/**
+ * Adapt recorded household holdings (the family-registry manual
+ * holding shape) into screen instruments, plus one display row per
+ * holding. Adapter only: it computes no metric and invents no
+ * figure. A recorded value is shown as recorded and is never mapped
+ * into a financial-statement field, so `financials` stays empty and
+ * every screened metric reports missing with its inputs named —
+ * missing, never zero, never fail. An explicit recorded zero stays
+ * zero and distinct from a value that was not recorded (`null`).
+ * Demo/fixture holdings are labelled untrusted. Recorded order is
+ * preserved; nothing is sorted. Member id and ownership basis are
+ * carried verbatim into the display row and the source reference.
+ * A future-dated as-of (against a supplied `now`) is labelled
+ * future-dated and refused, and an invalid supplied `now` is
+ * flagged rather than silently ignored. Any invalid holding
+ * refuses the whole batch by name (all-or-nothing, like the screen
+ * itself): a refused batch returns no instruments and no rows, so
+ * no partial batch can be rendered or screened.
+ */
+export function adaptOwnRecordedHoldings(holdings, { now } = {}) {
+    const errors = [];
+    if (!Array.isArray(holdings) || holdings.length === 0) {
+        return {
+            ok: false,
+            errors: [
+                'No recorded holdings were supplied, so there is nothing to screen. ' +
+                    'Missing recorded holdings are not zero holdings screened.',
+            ],
+            instruments: [],
+            rows: [],
+        };
+    }
+    if (holdings.length > MAX_RESEARCH_SCREEN_INSTRUMENTS) {
+        errors.push(
+            `At most ${String(MAX_RESEARCH_SCREEN_INSTRUMENTS)} recorded holdings are ` +
+                'supported per batch; none were dropped to fit.',
+        );
+    }
+    let nowMs = null;
+    if (now !== undefined) {
+        if (typeof now === 'string' && isCanonicalTimestamp(now)) {
+            nowMs = new Date(now).getTime();
+        } else {
+            errors.push(
+                'The supplied "now" timestamp is invalid, so holding ages and ' +
+                    'future-dated as-of values cannot be checked; the batch is refused ' +
+                    'rather than checked against a guessed time.',
+            );
+        }
+    }
+    const seenIds = new Set();
+    const instruments = [];
+    const rows = [];
+    holdings.forEach((holding, index) => {
+        const label = `Recorded holding ${String(index + 1)}`;
+        const instrumentId = text(holding?.id);
+        if (instrumentId === '') errors.push(`${label}: recorded holding id is required.`);
+        if (instrumentId !== '' && seenIds.has(instrumentId)) {
+            errors.push(`${label}: recorded holding id "${instrumentId}" is duplicated.`);
+        }
+        seenIds.add(instrumentId);
+        const memberId = text(holding?.memberId);
+        if (memberId === '') errors.push(`${label}: recorded member id is required.`);
+        const ownershipBasis = text(holding?.ownershipBasis);
+        if (!OWN_HOLDING_OWNERSHIP_BASES.has(ownershipBasis)) {
+            errors.push(
+                `${label}: ownership basis "${ownershipBasis}" is not a recorded ` +
+                    'ownership basis this screen can label, so the holding is refused ' +
+                    'rather than relabelled.',
+            );
+        }
+        const name = text(holding?.description);
+        const assetClass = text(holding?.assetClass);
+        const valuationBasis = text(holding?.valuationBasis);
+        if (!OWN_HOLDING_BASES.has(valuationBasis)) {
+            errors.push(
+                `${label}: valuation basis "${valuationBasis}" is not a recorded basis ` +
+                    'this screen can label, so the holding is refused rather than relabelled.',
+            );
+        }
+        const valuationSource = text(holding?.valuationSource);
+        if (valuationSource === '') {
+            errors.push(`${label}: recorded valuation source is required.`);
+        }
+        const asOf = text(holding?.asOf);
+        if (asOf === '' || !isCanonicalTimestamp(asOf)) {
+            errors.push(
+                `${label}: recorded as-of must be a canonical timestamp; ` +
+                    'it is never defaulted to now.',
+            );
+        }
+        if (nowMs !== null && isCanonicalTimestamp(asOf) && new Date(asOf).getTime() > nowMs) {
+            errors.push(
+                `${label}: recorded as-of ${asOf} is future-dated against now ${now}; ` +
+                    'a future-dated holding is refused, never screened as current.',
+            );
+        }
+        const recordedAt = text(holding?.recordedAt);
+        if (recordedAt !== '' && !isCanonicalTimestamp(recordedAt)) {
+            errors.push(`${label}: recorded-at must be a canonical timestamp when present.`);
+        }
+        let recordedValuePaise = null;
+        if (holding?.valueMinorUnits !== undefined && holding?.valueMinorUnits !== null) {
+            if (!Number.isSafeInteger(holding.valueMinorUnits) || holding.valueMinorUnits < 0) {
+                errors.push(
+                    `${label}: recorded value must be a non-negative whole number of paise; ` +
+                        'sub-paise values are refused, never rounded.',
+                );
+            } else {
+                recordedValuePaise = holding.valueMinorUnits;
+            }
+        }
+        const untrusted = OWN_HOLDING_UNTRUSTED_BASES.has(valuationBasis);
+        const ageDays =
+            nowMs !== null && isCanonicalTimestamp(asOf) && nowMs >= new Date(asOf).getTime()
+                ? Math.floor((nowMs - new Date(asOf).getTime()) / 86400000)
+                : null;
+        rows.push({
+            instrumentId,
+            memberId,
+            ownershipBasis,
+            name: name === '' ? null : name,
+            assetClass: assetClass === '' ? null : assetClass,
+            recordedValuePaise,
+            recordedValueText:
+                recordedValuePaise === null
+                    ? 'Not recorded — missing, not zero'
+                    : recordedValuePaise === 0
+                      ? '0 paise (explicit recorded zero)'
+                      : `${String(recordedValuePaise)} paise (recorded value)`,
+            valuationBasis,
+            basisLabel: untrusted
+                ? `${valuationBasis} — untrusted, not a household record to rely on`
+                : valuationBasis,
+            untrusted,
+            valuationSource,
+            asOf,
+            recordedAt: recordedAt === '' ? null : recordedAt,
+            ageDays,
+            statementMetricsRecorded: false,
+        });
+        const referenceParts = [
+            `recorded holding ${instrumentId}`,
+            `member ${memberId}`,
+            `ownership basis ${ownershipBasis}`,
+            `basis ${valuationBasis}`,
+            ...(assetClass === '' ? [] : [`asset class ${assetClass}`]),
+            ...(recordedAt === '' ? [] : [`recorded ${recordedAt}`]),
+        ];
+        const instrument = {
+            instrumentId,
+            asOf,
+            source: {
+                sourceName: valuationSource,
+                sourceTimestamp: asOf,
+                sourceReference: referenceParts.join('; '),
+            },
+            financials: {},
+        };
+        if (name !== '') instrument.name = name;
+        instruments.push(instrument);
+    });
+    if (errors.length > 0) return { ok: false, errors, instruments: [], rows: [] };
+    return { ok: true, errors: [], instruments, rows };
+}
+
+/**
+ * Build the exact API body for own-data mode: the owner's
+ * session-only criteria over their recorded holdings. Same route,
+ * same body shape, nothing persisted.
+ */
+export function buildOwnDataScreenRequest(form, holdings, { now } = {}) {
+    const errors = [];
+    const criteriaSet = buildCriteriaSet(form, errors);
+    const adapted = adaptOwnRecordedHoldings(holdings, { now });
+    errors.push(...adapted.errors);
+    if (errors.length > 0) return { ok: false, errors };
+    return { ok: true, body: { criteriaSet, instruments: adapted.instruments } };
 }
 
 /**
@@ -607,7 +816,11 @@ function metricSelect() {
  * Results focus moves to the results region so keyboard and screen
  * reader users land on the outcome of a run.
  */
-export function mountResearchScreeningWorkspace(root, { fetchImpl } = {}) {
+export function mountResearchScreeningWorkspace(root, { fetchImpl, ownHoldings, now } = {}) {
+    // The live mount checks ages and future-dated holdings against
+    // today unless the caller pins `now` (tests do). An invalid
+    // pinned `now` is passed through so the adapter flags it.
+    const effectiveNow = now === undefined ? new Date().toISOString() : now;
     root.classList.add('research-screening-workspace');
     root.replaceChildren();
     // No injected style element: the shell content-security policy
@@ -622,6 +835,7 @@ export function mountResearchScreeningWorkspace(root, { fetchImpl } = {}) {
     root.append(element('p', 'rs-note', RESEARCH_SCREENING_COPY.missingNote));
     root.append(element('p', 'rs-note', RESEARCH_SCREENING_COPY.batchHonesty));
     root.append(element('p', 'rs-note', RESEARCH_SCREENING_COPY.notRecommendation));
+    root.append(element('p', 'rs-note', RESEARCH_SCREENING_COPY.sessionCriteria));
 
     const unsupported = element('fieldset');
     unsupported.append(element('legend', null, 'Criteria that are unavailable'));
@@ -683,6 +897,93 @@ export function mountResearchScreeningWorkspace(root, { fetchImpl } = {}) {
     }
     addCriterionButton.addEventListener('click', addCriterionRow);
     addCriterionRow();
+
+    let dataSourceSelect = null;
+    let ownPanel = null;
+    if (Array.isArray(ownHoldings)) {
+        const sourceFieldset = element('fieldset');
+        sourceFieldset.append(element('legend', null, 'Data source'));
+        dataSourceSelect = element('select');
+        for (const [value, label] of [
+            ['caller-supplied', 'Caller-supplied figures'],
+            ['own-recorded', 'Own recorded holdings'],
+        ]) {
+            const option = element('option', null, label);
+            option.value = value;
+            dataSourceSelect.append(option);
+        }
+        sourceFieldset.append(labelledInput('Data source', dataSourceSelect));
+        sourceFieldset.append(element('p', 'rs-note', RESEARCH_SCREENING_COPY.ownData));
+        sourceFieldset.append(element('p', 'rs-note', RESEARCH_SCREENING_COPY.ownDataMissing));
+        root.append(sourceFieldset);
+
+        ownPanel = element('fieldset');
+        ownPanel.append(element('legend', null, 'Your recorded holdings'));
+        const adapted = adaptOwnRecordedHoldings(ownHoldings, { now: effectiveNow });
+        if (ownHoldings.length === 0) {
+            ownPanel.append(
+                element(
+                    'p',
+                    'rs-note',
+                    'Cannot compute — no recorded holdings were supplied, so there is ' +
+                        'nothing to screen. Missing recorded holdings are not zero.',
+                ),
+            );
+        } else if (!adapted.ok) {
+            const list = element('ul', 'rs-error');
+            for (const error of adapted.errors) list.append(element('li', null, error));
+            ownPanel.append(list);
+        } else {
+            const wrap = element('div', 'rs-table-wrap');
+            const table = element('table');
+            const head = element('tr');
+            for (const heading of [
+                'Recorded holding',
+                'Member',
+                'Ownership basis',
+                'Asset class',
+                'Recorded value',
+                'Basis',
+                'Source',
+                'As of',
+                'Statement metrics',
+            ]) {
+                head.append(element('th', null, heading));
+            }
+            table.append(head);
+            for (const row of adapted.rows) {
+                const tr = element('tr');
+                tr.append(
+                    element(
+                        'td',
+                        null,
+                        row.name ? `${row.name} (${row.instrumentId})` : row.instrumentId,
+                    ),
+                );
+                tr.append(element('td', null, row.memberId));
+                tr.append(element('td', null, row.ownershipBasis));
+                tr.append(element('td', null, row.assetClass ?? 'Not recorded'));
+                tr.append(element('td', null, row.recordedValueText));
+                tr.append(element('td', null, row.basisLabel));
+                tr.append(element('td', null, row.valuationSource));
+                tr.append(
+                    element(
+                        'td',
+                        null,
+                        row.ageDays === null
+                            ? row.asOf
+                            : `${row.asOf} (${String(row.ageDays)} days before today)`,
+                    ),
+                );
+                tr.append(element('td', null, 'Not recorded — missing, not zero, not a fail'));
+                table.append(tr);
+            }
+            wrap.append(table);
+            ownPanel.append(wrap);
+        }
+        ownPanel.hidden = true;
+        root.append(ownPanel);
+    }
 
     const instrumentsFieldset = element('fieldset');
     instrumentsFieldset.append(element('legend', null, 'Instruments and your figures'));
@@ -767,7 +1068,6 @@ export function mountResearchScreeningWorkspace(root, { fetchImpl } = {}) {
     }
     addInstrumentButton.addEventListener('click', addInstrumentCard);
     addInstrumentCard();
-
     const runButton = element('button', null, 'Explain screen');
     runButton.type = 'button';
     const status = element('p', 'rs-note');
@@ -776,6 +1076,23 @@ export function mountResearchScreeningWorkspace(root, { fetchImpl } = {}) {
     results.tabIndex = -1;
     results.setAttribute('aria-label', 'Screening results');
     root.append(runButton, status, results);
+
+    // Switching the data source invalidates any earlier run: results
+    // and status from the other mode must never sit beside this
+    // mode's inputs as if they described them. The generation guard
+    // also stops an in-flight run from repainting stale results
+    // after a switch.
+    let runGeneration = 0;
+    if (dataSourceSelect !== null && ownPanel !== null) {
+        dataSourceSelect.addEventListener('change', () => {
+            const own = dataSourceSelect.value === 'own-recorded';
+            ownPanel.hidden = !own;
+            instrumentsFieldset.hidden = own;
+            runGeneration += 1;
+            results.replaceChildren();
+            status.textContent = '';
+        });
+    }
 
     function readForm() {
         const criteria = [...criteriaList.querySelectorAll('[data-criterion-row]')].map((row) => ({
@@ -888,7 +1205,11 @@ export function mountResearchScreeningWorkspace(root, { fetchImpl } = {}) {
     }
 
     runButton.addEventListener('click', async () => {
-        const built = buildResearchScreenRequest(readForm());
+        const generation = runGeneration;
+        const built =
+            dataSourceSelect?.value === 'own-recorded'
+                ? buildOwnDataScreenRequest(readForm(), ownHoldings, { now: effectiveNow })
+                : buildResearchScreenRequest(readForm());
         if (!built.ok) {
             results.replaceChildren();
             const list = element('ul', 'rs-error');
@@ -902,9 +1223,11 @@ export function mountResearchScreeningWorkspace(root, { fetchImpl } = {}) {
         status.textContent = 'Explaining your screen against your criteria…';
         try {
             const views = await runResearchScreen(built.body, fetchImpl);
+            if (generation !== runGeneration) return;
             renderResults(views);
             status.textContent = 'Screen explained. Nothing was saved.';
         } catch (error) {
+            if (generation !== runGeneration) return;
             results.replaceChildren();
             results.append(
                 element('h3', null, 'Batch refused'),
@@ -917,7 +1240,10 @@ export function mountResearchScreeningWorkspace(root, { fetchImpl } = {}) {
         }
     });
 
-    return { readForm };
+    return {
+        readForm,
+        readDataSource: () => dataSourceSelect?.value ?? 'caller-supplied',
+    };
 }
 
 if (typeof document !== 'undefined') {
