@@ -43,6 +43,8 @@ import { calculateFinancialTotals } from './financial-totals.js';
 import { captureHistoricalSnapshot, removeHistoricalSnapshot, summarizeHistoricalSnapshots, validateHistoricalSnapshots } from './historical-snapshots.js';
 import { renderHistoricalSnapshotsReportHtml } from './historical-snapshots-report.js';
 import { destinationForRoute, iaRouteLabel } from './information-architecture.js';
+import { mountProvenanceWorkspace } from './provenance-workspace.js';
+import { mountResearchScreeningWorkspace } from './research-screening-workspace.js';
 import { filterFinancialRecords } from './record-filter.js';
 import { sortFinancialRecords } from './record-sort.js';
 import { CrossTabDivergenceError, RESTORE_IN_PROGRESS_STORAGE_KEY, assertCollectionUnchanged, assertRecordFormUnchanged, captureRecordFormBaseline, clearRestoreMarker, findStoredCollectionRecord, noteCollectionBaseline, persistJson, readJsonArray, readRestoreMarker, restoreStorageSnapshot, writeCollectionGuarded, writeRestoreMarker } from './storage.js';
@@ -5273,6 +5275,161 @@ function syncActiveNavigation() {
 
 document.querySelectorAll('.nav-item').forEach((item) => item.addEventListener('click', syncActiveNavigation));
 window.addEventListener('hashchange', syncActiveNavigation);
+
+// WP30-05B-2 mount: figure provenance workspace (#687 module),
+// route #figure-provenance under Home beside Net worth. The shell
+// adapter owns fetching and mount/unmount only; it computes no
+// figure. Payload check at branch start (spec §6.3): the existing
+// GET ./api/v1/family-wealth response carries the saved record
+// (currency, as-of) but no additive provenance object yet, and
+// serve.mjs is another lane's file, so until that server object
+// lands this mount shows only what exists, labelled: both totals
+// suppressed with the reason (never ₹0, never a manual-only sum
+// relabelled as net worth), provenance "not recorded", warnings
+// visible. If the response later carries a `provenance` object in
+// the workspace payload shape it is mounted verbatim and validated
+// by the workspace (a refused payload renders the refusal). The
+// family record is private household data: in the sample workspace
+// nothing is fetched or shown, and sample figures are labelled
+// demo/untrusted, never presented as household figures.
+let figureProvenanceGeneration = 0;
+function setFigureProvenanceStatus(text) {
+    const status = $('#figure-provenance-status');
+    if (status) status.textContent = text;
+}
+function renderFigureProvenanceMessage(host, text) {
+    host.replaceChildren();
+    const message = document.createElement('p');
+    message.className = 'form-note';
+    message.textContent = text;
+    host.append(message);
+}
+async function renderFigureProvenance() {
+    const host = $('#figure-provenance-host');
+    if (!host) return;
+    const generation = ++figureProvenanceGeneration;
+    if (window.location.hash !== '#figure-provenance') {
+        // Unmount on navigate-away: no stale cards, no listeners or
+        // timers were registered by the workspace, and any fetch
+        // still in flight is generation-checked before rendering.
+        host.replaceChildren();
+        setFigureProvenanceStatus('Not loaded yet');
+        return;
+    }
+    if (workspace !== 'private' || !isPrivateWorkspaceAllowed(window.location.hostname)) {
+        setFigureProvenanceStatus('Private workspace only');
+        renderFigureProvenanceMessage(host,
+            'Sample workspace: demo data is untrusted and is not a household figure, '
+            + 'so no provenance is shown for it and the private family record is neither '
+            + 'fetched nor displayed here. Switch to your private workspace to see the '
+            + 'provenance state of your recorded net-worth totals.');
+        return;
+    }
+    setFigureProvenanceStatus('Loading…');
+    renderFigureProvenanceMessage(host, 'Loading the saved family record…');
+    let response;
+    try {
+        response = await fetch('./api/v1/family-wealth', { headers: { Accept: 'application/json' } });
+    } catch {
+        if (generation !== figureProvenanceGeneration) return;
+        setFigureProvenanceStatus('Unavailable');
+        renderFigureProvenanceMessage(host,
+            'Cannot compute — the saved family record could not be read from the local '
+            + 'server, so no provenance can be shown. This is missing data, not ₹0.');
+        return;
+    }
+    if (generation !== figureProvenanceGeneration) return;
+    if (response.status === 404) {
+        setFigureProvenanceStatus('No family record yet');
+        renderFigureProvenanceMessage(host,
+            'Cannot compute — no family-wealth record has been saved yet, so there is '
+            + 'no net-worth total and no provenance to show. Missing is not ₹0; add the '
+            + 'household in Family setup first.');
+        return;
+    }
+    if (!response.ok) {
+        setFigureProvenanceStatus('Unavailable');
+        renderFigureProvenanceMessage(host,
+            'Cannot compute — the saved family record could not be read (HTTP '
+            + response.status + '), so no provenance can be shown. This is missing '
+            + 'data, not ₹0.');
+        return;
+    }
+    let stored;
+    try {
+        stored = await response.json();
+    } catch {
+        if (generation !== figureProvenanceGeneration) return;
+        setFigureProvenanceStatus('Unavailable');
+        renderFigureProvenanceMessage(host,
+            'Cannot compute — the saved family record response could not be read, so '
+            + 'no provenance can be shown. This is missing data, not ₹0.');
+        return;
+    }
+    if (generation !== figureProvenanceGeneration) return;
+    const record = stored?.record;
+    if (!record || typeof record.currency !== 'string' || typeof record.asOf !== 'string') {
+        setFigureProvenanceStatus('Unavailable');
+        renderFigureProvenanceMessage(host,
+            'Cannot compute — the saved family record carries no currency/as-of to '
+            + 'attach provenance to, so nothing is shown rather than guessed. '
+            + 'Missing is not ₹0.');
+        return;
+    }
+    if (stored.provenance && typeof stored.provenance === 'object') {
+        setFigureProvenanceStatus('Provenance recorded');
+        mountProvenanceWorkspace(host, {
+            currency: record.currency,
+            asOf: record.asOf,
+            netWorthVerified: stored.provenance.netWorthVerified,
+            netWorthIncludingEstimates: stored.provenance.netWorthIncludingEstimates,
+        });
+        return;
+    }
+    const suppressed = {
+        value: null,
+        unavailableReason:
+            'the server does not supply a provenance object for this total yet, '
+            + 'so the total is suppressed here rather than shown without provenance',
+        provenanceStatus: 'not-recorded',
+    };
+    setFigureProvenanceStatus('Provenance not recorded — server object pending');
+    mountProvenanceWorkspace(host, {
+        currency: record.currency,
+        asOf: record.asOf,
+        netWorthVerified: suppressed,
+        netWorthIncludingEstimates: suppressed,
+    });
+}
+window.addEventListener('hashchange', renderFigureProvenance);
+window.addEventListener('pfo:workspace-updated', renderFigureProvenance);
+$('#figure-provenance-reload')?.addEventListener('click', renderFigureProvenance);
+renderFigureProvenance();
+
+// WP30-05B-3 mount: research screening workspace (#686 module),
+// route #research-screening under Research. The existing
+// POST /api/v1/research/screen-explainability route is the only
+// computation path; the shell adapter mounts the workspace lazily
+// on first entry to the route and then keeps that one mount, so
+// criteria/figures the owner typed survive navigating away and
+// back (nothing is persisted, nothing is prefilled, and the
+// workspace registers no global listeners or timers to leak — its
+// listeners live on elements inside the host). The builder starts
+// empty: no default criteria set, threshold, version or universe
+// is supplied by the shell or the workspace.
+let researchScreeningMounted = false;
+function renderResearchScreening() {
+    if (window.location.hash !== '#research-screening' || researchScreeningMounted) return;
+    const host = $('#research-screening-host');
+    if (!host) return;
+    mountResearchScreeningWorkspace(host);
+    researchScreeningMounted = true;
+    const status = $('#research-screening-status');
+    if (status) status.textContent = 'Empty criteria builder — nothing prefilled, nothing saved';
+}
+window.addEventListener('hashchange', renderResearchScreening);
+renderResearchScreening();
+
 
 // Mobile navigation disclosure (A01-C10-01): at <=680px the toggle
 // shows/hides the existing primary anchor list. Selecting a

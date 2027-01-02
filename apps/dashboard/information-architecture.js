@@ -8,7 +8,11 @@
  * this registry in the shell: the nav is grouped under the seven
  * destinations below, the duplicate `#import-management` item is
  * dropped (61 items / 60 unique routes before, 60 items / 60
- * unique routes now), every existing route hash is unchanged, and
+ * unique routes after the regroup), every existing route hash is
+ * unchanged, and WP30-05B-2 mounted the provenance workspace as
+ * route 61 (`#figure-provenance`, under Home beside Net worth);
+ * WP30-05B-3 mounted the screening workspace as route 62
+ * (`#research-screening`, under Research), and
  * no destination is a dead end — each declares a default route
  * that is one of its own routes. `app.js` resolves the active
  * destination and breadcrumb through this registry; the tests pin
@@ -41,6 +45,7 @@ export const IA_DESTINATIONS = deepFreeze([
             ['onboarding-checklist', 'Getting started'],
             ['financial-intelligence', 'Financial intelligence'],
             ['net-worth-view', 'Net worth'],
+            ['figure-provenance', 'Figure provenance'],
             ['historical-snapshots', 'History'],
         ]),
     },
@@ -98,6 +103,7 @@ export const IA_DESTINATIONS = deepFreeze([
         defaultRoute: 'research',
         routes: routes([
             ['research', 'Research'],
+            ['research-screening', 'Research screening'],
             ['backtesting-datasets', 'Backtesting data'],
             ['backtesting-runs', 'Simulation runs'],
             ['backtesting-run-history', 'Run history'],

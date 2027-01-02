@@ -130,10 +130,14 @@ describe('home visualisation wiring (Mission R Day 9 slice A)', () => {
         // Every pre-existing nav destination is preserved.
         // WP30-05B-1 IA regroup: 61 items / 60 unique routes
         // became 60 / 60 when the duplicate #import-management
-        // item was dropped; no route hash changed.
+        // item was dropped; no route hash changed. WP30-05B-2
+        // provenance mount: 61 / 61 (one new route, asserted);
+        // WP30-05B-3 screening mount: 62 / 62.
         const navHrefs = [...html.matchAll(/class="nav-item[^"]*" href="([^"]+)"/g)]
             .map((match) => match[1]);
-        expect(navHrefs).toHaveLength(60);
-        expect(new Set(navHrefs).size).toBe(60);
+        expect(navHrefs).toHaveLength(62);
+        expect(new Set(navHrefs).size).toBe(62);
+        expect(navHrefs).toContain('#research-screening');
+        expect(navHrefs).toContain('#figure-provenance');
     });
 });
