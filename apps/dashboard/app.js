@@ -5541,10 +5541,10 @@ function renderSmallcasePpfNps() {
     if (!host) return;
     const status = $('#smallcase-ppf-nps-status');
     let records = emptySmallcasePpfNpsRecords();
-    const raw = localStorage.getItem(SMALLCASE_PPF_NPS_STORAGE_NAMESPACE);
-    if (raw !== null) {
+    if (localStorage.getItem(SMALLCASE_PPF_NPS_STORAGE_NAMESPACE) !== null) {
         try {
-            records = validateSmallcasePpfNpsRecords(JSON.parse(raw));
+            records = validateSmallcasePpfNpsRecords(
+                sharedWorkspaceSnapshot().read(SMALLCASE_PPF_NPS_STORAGE_NAMESPACE));
         } catch (error) {
             host.replaceChildren();
             const message = document.createElement('p');
