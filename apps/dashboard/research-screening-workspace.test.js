@@ -15,6 +15,8 @@ import {
     RESEARCH_SCREENING_METRICS,
     RESEARCH_SCREENING_UNSUPPORTED,
     RESEARCH_SCREENING_WORKSPACE_CSS,
+    adaptOwnRecordedHoldings,
+    buildOwnDataScreenRequest,
     buildResearchScreenRequest,
     formatScreenValuePair,
     researchScreenReportView,
@@ -607,6 +609,135 @@ describe('runResearchScreen', () => {
     });
 });
 
+describe('own recorded holdings adapter (N7-A, D-N7 A session criteria)', () => {
+    const holding = (overrides = {}) => ({
+        id: 'holding-1',
+        memberId: 'member-1',
+        assetClass: 'equity',
+        description: 'Synthetic recorded holding',
+        valueMinorUnits: 123456,
+        ownershipBasis: 'actual',
+        valuationBasis: 'manual-estimate',
+        valuationSource: 'Owner statement note',
+        asOf: AS_OF,
+        recordedAt: AS_OF,
+        ...overrides,
+    });
+
+    it('maps a recorded holding verbatim and invents no statement figure', () => {
+        const adapted = adaptOwnRecordedHoldings([holding()], { now: '2027-01-10T00:00:00.000Z' });
+        expect(adapted.ok).toBe(true);
+        expect(adapted.instruments).toEqual([
+            {
+                instrumentId: 'holding-1',
+                name: 'Synthetic recorded holding',
+                asOf: AS_OF,
+                source: {
+                    sourceName: 'Owner statement note',
+                    sourceTimestamp: AS_OF,
+                    sourceReference:
+                        'recorded holding holding-1; basis manual-estimate; ' +
+                        `asset class equity; recorded ${AS_OF}`,
+                },
+                financials: {},
+            },
+        ]);
+        expect(adapted.rows[0]).toMatchObject({
+            recordedValuePaise: 123456,
+            valuationBasis: 'manual-estimate',
+            untrusted: false,
+            ageDays: 10,
+            statementMetricsRecorded: false,
+        });
+        // The recorded value is never smuggled into a statement field.
+        expect(Object.values(adapted.instruments[0].financials)).not.toContain(123456);
+    });
+
+    it('explicit recorded zero, missing value and missing metric stay distinct', () => {
+        const adapted = adaptOwnRecordedHoldings([
+            holding({ id: 'zero', valueMinorUnits: 0 }),
+            holding({ id: 'missing-value', valueMinorUnits: null }),
+        ]);
+        expect(adapted.ok).toBe(true);
+        expect(adapted.rows[0].recordedValuePaise).toBe(0);
+        expect(adapted.rows[0].recordedValueText).toMatch(/explicit recorded zero/);
+        expect(adapted.rows[1].recordedValuePaise).toBeNull();
+        expect(adapted.rows[1].recordedValueText).toMatch(/missing, not zero/);
+        const built = buildOwnDataScreenRequest(form(), [
+            holding({ id: 'zero', valueMinorUnits: 0 }),
+            holding({ id: 'missing-value', valueMinorUnits: null }),
+        ]);
+        expect(built.ok).toBe(true);
+        const views = explainScreenForInstruments(
+            built.body.criteriaSet,
+            built.body.instruments,
+        ).map((report) => researchScreenReportView(report));
+        // Recorded order preserved; every metric missing, never fail, never 0.
+        expect(views.map((view) => view.instrumentId)).toEqual(['zero', 'missing-value']);
+        for (const view of views) {
+            expect(view.outcome).toBe('incomplete-missing-data');
+            expect(view.counts).toEqual({ pass: 0, fail: 0, missing: 2, total: 2 });
+            for (const row of view.rows) {
+                expect(row.status).toBe('missing');
+                expect(row.actualText).toBe('Missing — cannot compute');
+                expect(row.missingInputs.length).toBeGreaterThan(0);
+                expect(row.sourceText).toContain('Owner statement note');
+                expect(row.sourceText).toContain(AS_OF);
+            }
+            expect(view.limitations.join(' ')).toMatch(/not a recommendation/);
+        }
+        expect(JSON.stringify(views)).not.toMatch(/"rank"|"recommendation"|"score"/);
+    });
+
+    it('labels demo and fixture holdings untrusted and refuses an unknown basis', () => {
+        const adapted = adaptOwnRecordedHoldings([
+            holding({ id: 'demo-1', valuationBasis: 'demo' }),
+            holding({ id: 'fixture-1', valuationBasis: 'fixture' }),
+        ]);
+        expect(adapted.ok).toBe(true);
+        expect(adapted.rows.map((row) => row.untrusted)).toEqual([true, true]);
+        expect(adapted.rows[0].basisLabel).toMatch(/untrusted/);
+        const refused = adaptOwnRecordedHoldings([holding({ valuationBasis: 'guessed' })]);
+        expect(refused.ok).toBe(false);
+        expect(refused.errors.join(' ')).toMatch(/refused rather than relabelled/);
+        expect(refused.instruments).toEqual([]);
+    });
+
+    it('refuses empty, duplicate, sub-paise, undated and over-cap batches by name', () => {
+        expect(adaptOwnRecordedHoldings([]).errors.join(' ')).toMatch(/not zero holdings screened/);
+        expect(adaptOwnRecordedHoldings(undefined).ok).toBe(false);
+        const duplicate = adaptOwnRecordedHoldings([holding(), holding()]);
+        expect(duplicate.ok).toBe(false);
+        expect(duplicate.errors.join(' ')).toMatch(/duplicated/);
+        const subPaise = adaptOwnRecordedHoldings([holding({ valueMinorUnits: 100.5 })]);
+        expect(subPaise.ok).toBe(false);
+        expect(subPaise.errors.join(' ')).toMatch(/sub-paise values are refused/);
+        const undated = adaptOwnRecordedHoldings([holding({ asOf: '2026-12-31' })]);
+        expect(undated.ok).toBe(false);
+        expect(undated.errors.join(' ')).toMatch(/never defaulted to now/);
+        const many = Array.from({ length: MAX_SCREEN_INSTRUMENTS + 1 }, (_, index) =>
+            holding({ id: `holding-${String(index)}` }),
+        );
+        const capped = adaptOwnRecordedHoldings(many);
+        expect(capped.ok).toBe(false);
+        expect(capped.errors.join(' ')).toMatch(/none were dropped to fit/);
+    });
+
+    it('own-data request reuses session criteria validation with no defaults', () => {
+        const built = buildOwnDataScreenRequest(
+            form({ criteriaSetId: '', criteriaVersion: '', criteria: [] }),
+            [holding()],
+        );
+        expect(built.ok).toBe(false);
+        const joined = built.errors.join(' ');
+        expect(joined).toMatch(/Criteria set name is required/);
+        expect(joined).toMatch(/no default criteria set is supplied/);
+        expect(RESEARCH_SCREENING_COPY.sessionCriteria).toMatch(/not saved/);
+        expect(RESEARCH_SCREENING_COPY.ownDataMissing).toMatch(/missing is not zero/);
+        expect(RESEARCH_SCREENING_COPY.ownData).toMatch(/Nothing is fetched/);
+    });
+});
+
 describe('copy and shell discipline audit', () => {
     it('copy states no defaults, caller data, batch honesty and not-a-recommendation', () => {
         expect(RESEARCH_SCREENING_COPY.emptyState).toMatch(/no default criteria set/);
@@ -639,6 +770,11 @@ describe('copy and shell discipline audit', () => {
         expect(source).toContain('overflow-x:auto');
         // Mounting is by host element or explicit call; no shell file is read or written.
         expect(source).toContain('data-research-screening-workspace');
+        // N7-A own-data mode: session criteria only, household records
+        // supplied by the caller of mount, nothing persisted or fetched.
+        expect(source).toContain('Own recorded holdings');
+        expect(source).toContain('own-recorded');
+        expect(source).not.toMatch(/localStorage|sessionStorage/);
         expect(source).not.toMatch(/app\.js|index\.html|styles\.css|serve\.mjs/);
     });
 
