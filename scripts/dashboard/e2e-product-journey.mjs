@@ -1349,6 +1349,33 @@ tracker.step('2K. smallcase ppf nps mount');
     const smallcaseText = await smallcasePanel.innerText();
     assert.match(smallcaseText, /owner assumption — not a statutory rate\/rule/);
     assert.match(smallcaseText, /No saved what-if runs\./);
+    // N6 create-basket: a manual constituent at 6000 bp saves
+    // explicitly as incomplete-targets (never normalised), stays
+    // excluded from wealth totals, and persists in the optional
+    // collection. 2W below reseeds the collection, so this does
+    // not leak into the wiring assertions.
+    const createBasket = smallcasePanel.locator('[data-create-basket]');
+    await createBasket.locator('input[name="basketName"]').fill('Journey basket');
+    await createBasket.locator('[data-field="sourceKind"]').selectOption('manual');
+    await createBasket.locator('[data-field="label"]').fill('Journey manual');
+    await createBasket.locator('[data-field="value"]').fill('300');
+    await createBasket.locator('[data-field="valueAsOf"]').fill('2027-01-01');
+    await createBasket.locator('[data-field="valuationBasis"]').selectOption('manual-estimate');
+    await createBasket.locator('[data-field="targetWeightBasisPoints"]').fill('6000');
+    assert.match(await createBasket.locator('[data-target-sum]').innerText(),
+        /6000 bp.*incomplete-targets/s);
+    await createBasket.getByRole('button', { name: 'Create basket' }).click();
+    await createBasket.getByText(/Basket saved with target status incomplete-targets/)
+        .waitFor({ timeout: 10000 });
+    const createdBaskets = await page.evaluate(() => JSON.parse(
+        globalThis.localStorage.getItem('pfo-os.smallcase-ppf-nps.v1')).baskets);
+    assert.equal(createdBaskets.length, 1, 'created basket persisted');
+    assert.equal(createdBaskets[0].constituents[0].targetWeightBasisPoints, 6000);
+    assert.match(await smallcasePanel.innerText(), /excluded from wealth totals/);
+    // Manual PPF/NPS entry form is present and starts unchosen.
+    assert.equal(await smallcasePanel.locator('[data-create-account-record] select')
+        .evaluateAll((selects) => selects.every((select) => select.value === '')), true,
+        'PPF/NPS entry selects start unchosen — scheme never inferred');
     for (const width of [375, 320]) {
         await page.setViewportSize({ width, height: 800 });
         assert.equal(await page.evaluate(() =>

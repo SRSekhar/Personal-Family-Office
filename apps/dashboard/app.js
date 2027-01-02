@@ -5580,24 +5580,50 @@ function renderSmallcasePpfNps() {
             unmatched.push(record);
         }
     }
+    // N6: create-basket / manual PPF/NPS entry persists through
+    // the same optional collection (validated whole, guarded
+    // write) as saved what-if runs, so baskets, account records,
+    // and contributions join backup/restore with no new collection
+    // and no serve route. Errors propagate to the form output.
+    const persistSmallcaseRecords = (next, message) => {
+        const validated = validateSmallcasePpfNpsRecords(next);
+        writeCollectionGuarded(localStorage, SMALLCASE_PPF_NPS_STORAGE_NAMESPACE,
+            JSON.stringify(validated), 'Smallcase PPF/NPS records');
+        records = validated;
+        if (status) status.textContent = message;
+    };
     mountSmallcasePpfNpsWorkspace(host, {
         baskets: records.baskets,
         accountCards,
+        accountRecords: records.accountRecords,
+        recordedHoldings: holdings,
         savedWhatIfRuns: records.savedWhatIfRuns,
+        onSaveBasket: (basket) => persistSmallcaseRecords(
+            { ...records, baskets: [...records.baskets, basket] },
+            'Basket saved — grouping only, adds nothing to wealth totals'),
+        onSaveAccountRecord: (record) => persistSmallcaseRecords(
+            { ...records, accountRecords: [...records.accountRecords, record] },
+            'PPF/NPS account record saved — manual only, no statutory rules'),
+        onSaveContribution: (recordId, contribution) => {
+            if (!records.accountRecords.some((record) => record.id === recordId)) {
+                throw new Error('Account record ' + recordId + ' is not recorded.');
+            }
+            persistSmallcaseRecords({
+                ...records,
+                accountRecords: records.accountRecords.map((record) => record.id === recordId
+                    ? { ...record, contributions: [...record.contributions, contribution] }
+                    : record),
+            }, 'Contribution recorded — recorded balance unchanged');
+        },
         // 07C: a completed what-if run is saved into the optional
         // collection (validated whole, guarded write) so it joins
         // backup/restore; the assumption set + owner-assumption
         // label travel with the saved run.
         onSaveRun: (run) => {
             try {
-                const next = validateSmallcasePpfNpsRecords({
-                    ...records,
-                    savedWhatIfRuns: [...records.savedWhatIfRuns, run],
-                });
-                writeCollectionGuarded(localStorage, SMALLCASE_PPF_NPS_STORAGE_NAMESPACE,
-                    JSON.stringify(next), 'Smallcase PPF/NPS records');
-                records = next;
-                if (status) status.textContent = 'What-if run saved with its owner assumptions';
+                persistSmallcaseRecords(
+                    { ...records, savedWhatIfRuns: [...records.savedWhatIfRuns, run] },
+                    'What-if run saved with its owner assumptions');
             } catch (error) {
                 if (status) {
                     status.textContent = 'What-if run could not be saved: '

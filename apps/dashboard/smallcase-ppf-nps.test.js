@@ -14,7 +14,12 @@ import {
     validateSmallcasePpfNpsRecords,
 } from './smallcase-ppf-nps.js';
 import {
+    parseAddContributionForm,
+    parseCreateAccountRecordForm,
+    parseCreateBasketForm,
     parseWhatIfForm,
+    renderCreateAccountRecordFormHtml,
+    renderCreateBasketFormHtml,
     renderAccountCardHtml,
     renderBasketHtml,
     renderSmallcasePpfNpsWorkspaceHtml,
@@ -273,5 +278,278 @@ describe('smallcase/PPF/NPS dashboard mirror (WP30-07)', () => {
         expect(() =>
             validateBackupPayload({ ...payload, smallcasePpfNpsRecords: null }, 'INR'),
         ).toThrow(/smallcase\/PPF\/NPS/);
+    });
+});
+
+describe('N6 create-basket + manual PPF/NPS entry', () => {
+    const recordedHoldings = [
+        {
+            id: 'holding-a',
+            description: 'Synthetic A holding',
+            assetClass: 'equity',
+            valueMinorUnits: 70000,
+            asOf: '2027-01-01',
+            valuationBasis: 'manual-estimate',
+            valuationSource: 'synthetic',
+        },
+        {
+            id: 'holding-ppf',
+            description: 'Synthetic PPF holding',
+            assetClass: 'ppf',
+            valueMinorUnits: 110000,
+            asOf: '2027-01-01',
+            valuationBasis: 'manual-estimate',
+            valuationSource: 'synthetic statement',
+        },
+    ];
+
+    it('create form starts blank/unselected and states incomplete + exclusion', () => {
+        const html = renderCreateBasketFormHtml(recordedHoldings);
+        expect(html).toContain('Create basket');
+        expect(html).toContain('incomplete-targets');
+        expect(html).toContain('excluded from wealth totals');
+        expect(html).toContain('counted once');
+        for (const input of [...html.matchAll(/<input[^>]*>/g)].map((m) => m[0])) {
+            expect(input).toContain('value=""');
+        }
+        for (const option of [...html.matchAll(/<option[^>]*selected[^>]*>/g)].map((m) => m[0])) {
+            expect(option).toContain('value=""');
+        }
+        const accountHtml = renderCreateAccountRecordFormHtml(recordedHoldings);
+        expect(accountHtml).toContain('as-of not recorded');
+        expect(accountHtml).toContain('never auto-adjust');
+    });
+
+    it('creates a complete basket from recorded + manual; no double-count', () => {
+        const created = parseCreateBasketForm(
+            {
+                basketName: 'Created basket',
+                constituents: [
+                    {
+                        sourceKind: 'recorded-holding',
+                        holdingId: 'holding-a',
+                        // Caller-typed laundering attempts are ignored.
+                        label: 'Forged',
+                        value: '999999',
+                        valuationBasis: 'verified',
+                        targetWeightBasisPoints: '6000',
+                    },
+                    {
+                        sourceKind: 'manual',
+                        label: 'Synthetic B',
+                        value: '300',
+                        valueAsOf: '2027-01-01',
+                        valuationBasis: 'manual-estimate',
+                        targetWeightBasisPoints: '4000',
+                    },
+                ],
+            },
+            recordedHoldings,
+            'basket-created',
+        );
+        expect(created.constituents[0]).toMatchObject({
+            label: 'Synthetic A holding',
+            currentValuePaise: 70000,
+            valuationBasis: 'manual-estimate',
+        });
+        const analysis = analyzeSmallcaseBasket(created);
+        expect(analysis.targetStatus).toBe('complete');
+        expect(analysis.additionalWealthTotalsPaise).toBe(0);
+        expect(analysis.recordedHoldingsValuePaise).toBe(70000);
+        expect(analysis.manualExcludedValuePaise).toBe(30000);
+        expect(analysis.constituents.map((c) => c.driftBasisPoints)).toEqual([1000, -1000]);
+        // Wealth with and without the basket is identical: the
+        // basket contributes exactly its additionalWealthTotalsPaise.
+        const wealthWithoutBasket = 70000;
+        expect(wealthWithoutBasket + analysis.additionalWealthTotalsPaise).toBe(70000);
+        // Reordering constituents cannot change drift per constituent.
+        const reordered = analyzeSmallcaseBasket({
+            ...created,
+            constituents: [...created.constituents].reverse(),
+        });
+        expect(
+            Object.fromEntries(reordered.constituents.map((c) => [c.id, c.driftBasisPoints])),
+        ).toEqual(Object.fromEntries(analysis.constituents.map((c) => [c.id, c.driftBasisPoints])));
+    });
+
+    it('incomplete targets save explicitly; drift cannot compute, never normalised', () => {
+        const created = parseCreateBasketForm(
+            {
+                basketName: 'Incomplete basket',
+                constituents: [
+                    {
+                        sourceKind: 'manual',
+                        label: 'Only',
+                        value: '100',
+                        valueAsOf: '2027-01-01',
+                        valuationBasis: 'manual-estimate',
+                        targetWeightBasisPoints: '6000',
+                    },
+                ],
+            },
+            recordedHoldings,
+            'basket-incomplete',
+        );
+        const analysis = analyzeSmallcaseBasket(created);
+        expect(analysis.targetStatus).toBe('incomplete-targets');
+        expect(analysis.targetTotalBasisPoints).toBe(6000);
+        expect(analysis.constituents[0].currentWeightBasisPoints).toBe(10000);
+        expect(analysis.constituents[0].driftBasisPoints).toBeNull();
+        expect(analysis.unavailableReason).toContain('never normalised');
+    });
+
+    it('blank target/value are missing not zero; explicit zero honoured', () => {
+        const base = {
+            sourceKind: 'manual',
+            label: 'M',
+            value: '',
+            valueAsOf: '',
+            valuationBasis: 'manual-estimate',
+            targetWeightBasisPoints: '0',
+        };
+        const created = parseCreateBasketForm(
+            { basketName: 'Missing value', constituents: [base] },
+            recordedHoldings,
+            'basket-missing',
+        );
+        expect(created.constituents[0].targetWeightBasisPoints).toBe(0);
+        expect(created.constituents[0].currentValuePaise).toBeNull();
+        const analysis = analyzeSmallcaseBasket(created);
+        expect(analysis.totalCurrentValuePaise).toBeNull();
+        expect(analysis.constituents[0].driftBasisPoints).toBeNull();
+        expect(analysis.unavailableReason).toContain('"M"');
+        expect(() =>
+            parseCreateBasketForm(
+                {
+                    basketName: 'Blank target',
+                    constituents: [{ ...base, targetWeightBasisPoints: '' }],
+                },
+                recordedHoldings,
+                'basket-blank',
+            ),
+        ).toThrow(/missing constituent 1 target weight/);
+        expect(() =>
+            parseCreateBasketForm(
+                {
+                    basketName: 'Undated',
+                    constituents: [{ ...base, value: '10', targetWeightBasisPoints: '10000' }],
+                },
+                recordedHoldings,
+                'basket-undated',
+            ),
+        ).toThrow(/no as-of date/);
+        expect(() =>
+            parseCreateBasketForm(
+                {
+                    basketName: 'Duplicate holding',
+                    constituents: [
+                        {
+                            sourceKind: 'recorded-holding',
+                            holdingId: 'holding-a',
+                            targetWeightBasisPoints: '5000',
+                        },
+                        {
+                            sourceKind: 'recorded-holding',
+                            holdingId: 'holding-a',
+                            targetWeightBasisPoints: '5000',
+                        },
+                    ],
+                },
+                recordedHoldings,
+                'basket-dupe',
+            ),
+        ).toThrow(/counted once/);
+    });
+
+    it('manual PPF record + contribution: as-of absent, balance never auto-adjusted', () => {
+        const createdRecord = parseCreateAccountRecordForm(
+            {
+                schemeLabel: 'ppf',
+                linkedHoldingId: 'holding-ppf',
+                statementAsOf: '',
+                contributionDate: '2026-04-05',
+                contributionAmount: '1000',
+                contributionSourceNote: 'synthetic statement',
+            },
+            recordedHoldings,
+            'ppf-created',
+            'contribution-1',
+        );
+        expect(createdRecord.statementAsOf).toBeNull();
+        expect(createdRecord.contributions[0].amountPaise).toBe(100000);
+        const card = summarizePpfNpsAccount(
+            createdRecord,
+            {
+                id: 'holding-ppf',
+                assetClass: 'ppf',
+                valueMinorUnits: 110000,
+                valuationBasis: 'manual-estimate',
+                valuationSource: 'synthetic statement',
+            },
+            '2027-01-01',
+        );
+        expect(card.statementAsOfLabel).toBe('as-of not recorded');
+        expect(card.balancePaise).toBe(110000);
+        const added = parseAddContributionForm(
+            {
+                accountRecordId: 'ppf-created',
+                contributionDate: '2026-05-05',
+                contributionAmount: '0',
+                contributionSourceNote: 'explicit zero (synthetic)',
+            },
+            'contribution-2',
+        );
+        expect(added.contribution.amountPaise).toBe(0);
+        // Round-trip created records through the collection validator.
+        const roundTripped = validateSmallcasePpfNpsRecords({
+            schemaVersion: 1,
+            baskets: [],
+            accountRecords: [
+                {
+                    ...createdRecord,
+                    contributions: [...createdRecord.contributions, added.contribution],
+                },
+            ],
+            savedWhatIfRuns: [],
+        });
+        expect(roundTripped.accountRecords[0].contributions).toHaveLength(2);
+        expect(() =>
+            parseCreateAccountRecordForm(
+                { schemeLabel: 'nps', linkedHoldingId: 'holding-ppf', statementAsOf: '' },
+                recordedHoldings,
+                'bad',
+                'bad-c',
+            ),
+        ).toThrow(/does not match scheme/);
+        expect(() =>
+            parseCreateAccountRecordForm(
+                {
+                    schemeLabel: 'ppf',
+                    linkedHoldingId: 'holding-ppf',
+                    statementAsOf: '',
+                    contributionDate: '2026-04-05',
+                    contributionAmount: '',
+                    contributionSourceNote: '',
+                },
+                recordedHoldings,
+                'bad2',
+                'bad2-c',
+            ),
+        ).toThrow(/together/);
+    });
+
+    it('no statutory fields in create/entry surfaces', () => {
+        const html =
+            renderCreateBasketFormHtml(recordedHoldings) +
+            renderCreateAccountRecordFormHtml(recordedHoldings);
+        for (const forbidden of [
+            'contributionLimit',
+            'maturityDate',
+            'annuity',
+            'tier1',
+            'taxRate',
+        ]) {
+            expect(html).not.toContain(forbidden);
+        }
     });
 });
