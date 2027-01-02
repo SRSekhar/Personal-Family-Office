@@ -463,6 +463,22 @@ describe('scenario lab workspace submission and styling', () => {
         expect(source).not.toMatch(/expectedAnnualReturnPercent:\s*'\d/);
         expect(SCENARIO_LAB_COPY.emptyState).toContain('Nothing is prefilled by this workspace');
     });
+
+    it('shell stylesheet mirrors the scoped CSS and the module injects no style element', () => {
+        const source = readFileSync(
+            new URL('./scenario-lab-workspace.js', import.meta.url),
+            'utf8',
+        );
+        expect(source).not.toContain("element(doc, 'style'");
+        const shellCss = readFileSync(new URL('./styles.css', import.meta.url), 'utf8');
+        const workspaceRules = scenarioLabWorkspaceCss().slice(
+            scenarioLabWorkspaceCss().indexOf('.scenario-lab-workspace { color:'),
+        );
+        for (const line of workspaceRules.trim().split('\n')) {
+            expect(shellCss).toContain(line.trim());
+        }
+        expect(shellCss).toContain('.scenario-lab-panel');
+    });
 });
 
 describe('scenario lab workspace review fixes (#694)', () => {

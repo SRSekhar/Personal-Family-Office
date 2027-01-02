@@ -1196,8 +1196,10 @@ export function mountScenarioLabWorkspace(root, options = {}) {
     root.classList.add('scenario-lab-workspace');
     root.replaceChildren();
 
-    const style = element(doc, 'style', scenarioLabWorkspaceCss());
-    root.append(style);
+    // No injected style element: the shell CSP (style-src 'self',
+    // no unsafe-inline) blocks it, so the scoped rules are carried
+    // by the shell stylesheet, pinned by test. Recorded mount
+    // defect, fixed in WP30-05B-5.
     root.append(element(doc, 'h2', SCENARIO_LAB_COPY.heading));
     const emptyNote = element(doc, 'p', SCENARIO_LAB_COPY.emptyState);
     emptyNote.className = 'scenario-lab-note';
