@@ -44,6 +44,7 @@ import { captureHistoricalSnapshot, removeHistoricalSnapshot, summarizeHistorica
 import { renderHistoricalSnapshotsReportHtml } from './historical-snapshots-report.js';
 import { destinationForRoute, iaRouteLabel } from './information-architecture.js';
 import { mountProvenanceWorkspace } from './provenance-workspace.js';
+import { summarizeReconciliationReview } from './data-in-journey.js';
 import { mountResearchScreeningWorkspace } from './research-screening-workspace.js';
 import { mountGoalEarmarkingWorkspace } from './goal-earmarking-workspace.js';
 import { mountScenarioLabWorkspace } from './scenario-lab-workspace.js';
@@ -5357,6 +5358,39 @@ function renderFigureProvenanceMessage(host, text) {
     message.textContent = text;
     host.append(message);
 }
+
+// N2 data-in journey (D-N2 A, read-only): disclose unresolved
+// reconciliation items beside the wealth/provenance figures from
+// the existing persisted-runs GET. No figure is computed, nothing
+// is resolved, and an unreadable/empty run set is incomplete with
+// a missing count — never zero unresolved (data-in-journey.js).
+async function renderDataInReconciliationDisclosure(generation) {
+    const disclosure = $('#data-in-reconciliation-disclosure');
+    if (!disclosure) return;
+    let runs = null;
+    try {
+        const response = await fetch('./api/v1/ledger/reconciliation', {
+            headers: { Accept: 'application/json' },
+        });
+        if (response.ok) {
+            const state = await response.json();
+            runs = Array.isArray(state?.runs) ? state.runs : null;
+        }
+    } catch {
+        runs = null;
+    }
+    if (generation !== figureProvenanceGeneration) return;
+    if (window.location.hash !== '#figure-provenance') return;
+    const summary = summarizeReconciliationReview(runs);
+    disclosure.dataset.state = summary.state;
+    disclosure.textContent = summary.message;
+}
+function clearDataInReconciliationDisclosure(text) {
+    const disclosure = $('#data-in-reconciliation-disclosure');
+    if (!disclosure) return;
+    disclosure.dataset.state = 'incomplete';
+    disclosure.textContent = text;
+}
 async function renderFigureProvenance() {
     const host = $('#figure-provenance-host');
     if (!host) return;
@@ -5366,10 +5400,14 @@ async function renderFigureProvenance() {
         // timers were registered by the workspace, and any fetch
         // still in flight is generation-checked before rendering.
         host.replaceChildren();
+        clearDataInReconciliationDisclosure('');
         setFigureProvenanceStatus('Not loaded yet');
         return;
     }
     if (workspace !== 'private' || !isPrivateWorkspaceAllowed(window.location.hostname)) {
+        clearDataInReconciliationDisclosure(
+            'Reconciliation review state is not fetched in the sample workspace; '
+            + 'demo data is untrusted and no unresolved count is claimed here.');
         setFigureProvenanceStatus('Private workspace only');
         renderFigureProvenanceMessage(host,
             'Sample workspace: demo data is untrusted and is not a household figure, '
@@ -5437,6 +5475,7 @@ async function renderFigureProvenance() {
             netWorthVerified: stored.provenance.netWorthVerified,
             netWorthIncludingEstimates: stored.provenance.netWorthIncludingEstimates,
         });
+        void renderDataInReconciliationDisclosure(generation);
         return;
     }
     const suppressed = {
@@ -5453,6 +5492,7 @@ async function renderFigureProvenance() {
         netWorthVerified: suppressed,
         netWorthIncludingEstimates: suppressed,
     });
+    void renderDataInReconciliationDisclosure(generation);
 }
 window.addEventListener('hashchange', renderFigureProvenance);
 window.addEventListener('pfo:workspace-updated', renderFigureProvenance);
