@@ -1540,6 +1540,7 @@
                 <section class="investment-statement-reconciliation" id="investment-statement-reconciliation" aria-labelledby="investment-statement-heading">
                     <div class="section-heading"><div><p class="eyebrow">INVESTMENT LEDGER · INDEPENDENT EVIDENCE</p><h3 id="investment-statement-heading">Broker statement reconciliation</h3>
                         <p class="form-note">Import normalized transaction and holdings statement evidence for one investment account. The server reconciles source rows with the immutable transaction ledger and FIFO-projected positions and persists every run and finding row. Running reconciliation never creates, edits or deletes ledger transactions; a discrepancy becomes a correction proposal only when you generate one, and it changes the ledger only after explicit approval and apply in Correction proposals.</p></div></div>
+                        <p class="form-note" id="data-in-reconcile-next">Data-in journey: evidence arrives via <a href="#import-management">Choose an import</a>; review candidates here read-only (resolution is a per-case owner choice, never bulk or automatic), then see unresolved items disclosed beside the <a href="#figure-provenance">wealth figures with provenance</a>.</p>
                     <div class="notice" id="investment-statement-demo-note"><span class="notice-icon">✳</span><div><strong>Private workspace only</strong><p>Broker statements contain sensitive holdings and transaction history. Evidence import and reconciliation are disabled in the hosted demo.</p></div></div>
                     <p class="validation-message" id="investment-statement-error" role="alert" hidden></p>
                     <p class="form-note" id="investment-statement-status" role="status" aria-live="polite"></p>
@@ -2111,6 +2112,8 @@
                 <div class="panel-header"><div><p class="eyebrow">WHERE EACH FIGURE CAME FROM</p><h2 id="figure-provenance-heading">Figure provenance</h2></div><span class="panel-tag" id="figure-provenance-status" aria-live="polite">Not loaded yet</span></div>
                 <p class="financial-health-intro">Provenance badge and drill-down for the family net-worth totals, beside the <a href="#net-worth-view">Net worth</a> view: origin and confidence beside each total, every warning visible without expanding anything, and a keyboard-focusable drill-down listing per-input origin, excluded estimates by name, and the calculation path. A suppressed total shows its reason and is never shown as ₹0; missing and an explicit zero are different states. Demo or fixture data in a figure's chain is labelled untrusted.</p>
                 <div id="figure-provenance-host" aria-live="polite"></div>
+                <p class="form-note" id="data-in-reconciliation-disclosure" aria-live="polite"></p>
+                <p class="form-note" id="data-in-wealth-review">Data-in journey: <a href="#import-management">Choose an import</a> → <a href="#investment-statement-reconciliation">Statement reconciliation</a> → wealth figures here. Unresolved reconciliation items stay visible and counted beside these figures; they are never hidden to reach a clean status.</p>
                 <div class="button-row"><button class="button button-secondary button-small" id="figure-provenance-reload" type="button">Reload figure provenance</button></div>
             </section>
 
@@ -2383,6 +2386,7 @@
             <section class="panel" id="import-management" aria-labelledby="import-management-heading">
                 <div class="panel-header"><div><p class="eyebrow">BRING DATA IN, SAFELY</p><h2 id="import-management-heading">Import management</h2></div><span class="panel-tag" id="import-history-status" aria-live="polite">No imports recorded yet</span></div>
                 <p class="financial-health-intro">Every import route in one place. Start from what you have in hand; each choice routes to the existing importer, which validates before it changes anything. Invalid rows are reported, not guessed, and a failed import leaves saved data untouched. Most importers need the private workspace on this device — the importer itself says so when it is unavailable, rather than failing silently.</p>
+                <p class="form-note" id="data-in-import-next">Data-in journey: import here, then <a href="#investment-statement-reconciliation">review reconciliation candidates</a> (read-only — every candidate stays review-required, nothing is auto-resolved), then check <a href="#figure-provenance">wealth figures with provenance</a>, where unresolved reconciliation items are disclosed beside the totals rather than netted away. A missing declared side is incomplete, never zero.</p>
                 <h3>What do you want to import?</h3>
                 <div id="import-chooser-groups"></div>
                 <h3>All import routes</h3>

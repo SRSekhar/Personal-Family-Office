@@ -1164,6 +1164,49 @@ try {
     await page.setViewportSize({ width: 1280, height: 720 });
     assertNoPageErrors(pageErrors, 'figure provenance mount');
 
+    tracker.step('2N. data-in journey import reconcile wealth');
+    // 2N. N2 data-in journey (D-N2 A read-only): import surface
+    // cross-links to reconciliation review and wealth provenance;
+    // no persisted reconciliation run exists yet at this point, so
+    // the disclosure beside the wealth figures is incomplete with
+    // a missing count — never "0 unresolved" and never reconciled.
+    // No resolution/auto-resolve control is offered.
+    await page.goto(baseUrl + '#import-management', { waitUntil: 'load' });
+    const importNext = page.locator('#data-in-import-next');
+    await importNext.waitFor({ state: 'visible', timeout: 10000 });
+    assert.match(await importNext.innerText(), /review-required/);
+    assert.equal(await importNext.locator('a[href="#investment-statement-reconciliation"]').count(), 1,
+        'import surface links to statement reconciliation review');
+    assert.equal(await importNext.locator('a[href="#figure-provenance"]').count(), 1,
+        'import surface links to wealth figure provenance');
+    await page.goto(baseUrl + '#figure-provenance', { waitUntil: 'load' });
+    const disclosure = page.locator('#data-in-reconciliation-disclosure');
+    await page.waitForFunction(
+        () => globalThis.document.querySelector('#data-in-reconciliation-disclosure')
+            ?.textContent.includes('Reconciliation incomplete'),
+        null, { timeout: 10000 });
+    assert.equal(await disclosure.getAttribute('data-state'), 'incomplete',
+        'no persisted run yet discloses incomplete, not reconciled');
+    const disclosureText = await disclosure.innerText();
+    assert.match(disclosureText, /missing evidence, not zero unresolved/);
+    assert.equal(disclosureText.includes('0 runs have unresolved'), false,
+        'missing reconciliation evidence is never rendered as zero unresolved');
+    assert.equal(await page.locator('#data-in-wealth-review a[href="#import-management"]').count(), 1,
+        'wealth surface links back to import');
+    assert.equal(await page.locator('#data-in-wealth-review a[href="#investment-statement-reconciliation"]').count(), 1,
+        'wealth surface links back to reconciliation review');
+    for (const width of [375, 320]) {
+        await page.setViewportSize({ width, height: 800 });
+        assert.equal(await page.evaluate(() =>
+            globalThis.document.documentElement.scrollWidth
+                <= globalThis.document.documentElement.clientWidth + 1), true,
+            'no document horizontal overflow at ' + width + 'px on data-in journey');
+        assert.equal(await page.getByRole('button', { name: 'Menu', exact: true }).count(), 1,
+            'exactly one Menu toggle at ' + width + 'px');
+    }
+    await page.setViewportSize({ width: 1280, height: 720 });
+    assertNoPageErrors(pageErrors, 'data-in journey');
+
     tracker.step('2S. research screening mount');
     // 2S. Research screening (WP30-05B-3): the builder starts empty
     // (no default criteria set, threshold, version or universe),
