@@ -20,6 +20,12 @@
  * insurance policies and recorded-asset options in. This module
  * stores nothing itself: saved owner inputs leave through
  * `onSaveInputs`.
+ *
+ * Phase 3 N5 adds the print-pack panel: the analysed result is
+ * composed into the WP30-16 print pack through the existing
+ * generate-on-demand route (`coverage-gap-print.js`), previewed as
+ * the literal generated document, and printed by hand. Nothing is
+ * persisted and no external transmission is added.
  */
 import {
     analyzeCoverageGapForWorkspace,
@@ -28,6 +34,11 @@ import {
     partitionEarmarkSelections,
     validateCoverageGapInputs,
 } from './coverage-gap.js';
+import {
+    buildProtectionPrintPackRequest,
+    generateProtectionPrintPack,
+    todayIstDate,
+} from './coverage-gap-print.js';
 
 export function escapeHtml(value) {
     return String(value)
@@ -184,6 +195,41 @@ export function renderCoverageGapResultHtml(result) {
     </section>`;
 }
 
+/**
+ * Print-pack panel (Phase 3 N5, generate-on-demand): section
+ * selection for the protection section, the explicit unavailable
+ * panel for other report sections, household-label entry for the
+ * cover (no invented default), preview of the literal generated
+ * pack, and print. The data label is derived from provenance in
+ * `coverage-gap-print.js`; there is no label choice here.
+ */
+export function renderCoverageGapPrintPanelHtml(asOfDate = todayIstDate()) {
+    return `<section aria-label="Protection print pack" data-coverage-gap-print>
+        <h3>Print pack — protection section</h3>
+        <p>Generate a print pack containing the coverage-gap section above:
+        formula, every input, counted and excluded policies, the
+        professional-validation banner, provenance label and disclosures.
+        The pack is generated on demand and nothing is persisted; print or
+        share it by hand. A cannot-compute gap prints as cannot-compute
+        naming the missing inputs, never as zero.</p>
+        <label><input type="checkbox" name="protectionPrintSection" checked disabled>
+            Protection — coverage gap (arithmetic only)</label>
+        <p role="note">Other report sections: unavailable in this print
+        action yet. They are included in the pack as an explicit
+        unavailable section with that reason, never omitted.</p>
+        <label>Household label for the pack cover (owner-entered)
+            <input name="protectionPrintHouseholdLabel" type="text" value=""></label>
+        <p>Pack as-of date: ${escapeHtml(asOfDate)} (today, IST). The
+        protection section prints its as-of as not recorded unless the
+        source records one.</p>
+        <button type="button" data-coverage-gap-print-generate>Generate print pack preview</button>
+        <button type="button" data-coverage-gap-print-print disabled>Print generated pack</button>
+        <p data-coverage-gap-print-status aria-live="polite"></p>
+        <iframe class="report-preview" title="Protection print pack preview"
+            sandbox="" hidden data-coverage-gap-print-preview></iframe>
+    </section>`;
+}
+
 export function renderCoverageGapWorkspaceHtml({
     inputs = emptyCoverageGapInputs(),
     insurancePolicies = [],
@@ -201,6 +247,7 @@ export function renderCoverageGapWorkspaceHtml({
         <h2>Coverage gap</h2>
         ${renderCoverageGapFormHtml(inputs, assetOptions)}
         <div data-coverage-gap-result>${resultHtml}</div>
+        ${renderCoverageGapPrintPanelHtml()}
     </div>`;
 }
 
@@ -215,6 +262,124 @@ export function mountCoverageGapWorkspace(root, options = {}) {
     root.innerHTML = renderCoverageGapWorkspaceHtml(options);
     const form = root.querySelector('[data-coverage-gap-form]');
     if (!form) return;
+    // The print pack always reflects the latest analysed result.
+    // ANY form input (needs lines, health target, earmark picks,
+    // household label) and any re-analysis invalidate a previously
+    // generated pack, so a stale preview can never be printed as
+    // current. A generation token additionally supersedes an
+    // in-flight generate: its late response is discarded when the
+    // inputs moved on while it was pending.
+    let currentResult = null;
+    let packGeneration = 0;
+    try {
+        currentResult = analyzeCoverageGapForWorkspace({
+            inputs: options.inputs ?? emptyCoverageGapInputs(),
+            insurancePolicies: options.insurancePolicies ?? [],
+            assetOptions: options.assetOptions ?? [],
+        });
+    } catch {
+        currentResult = null;
+    }
+    let generatedPackHtml = null;
+    const printStatus = root.querySelector('[data-coverage-gap-print-status]');
+    const printPreview = root.querySelector('[data-coverage-gap-print-preview]');
+    const printButton = root.querySelector('[data-coverage-gap-print-print]');
+    const invalidatePack = (message) => {
+        packGeneration += 1;
+        generatedPackHtml = null;
+        if (printPreview) {
+            printPreview.srcdoc = '';
+            printPreview.hidden = true;
+        }
+        if (printButton) printButton.disabled = true;
+        if (printStatus && message) printStatus.textContent = message;
+    };
+    const onFormInput = () => {
+        invalidatePack('Inputs changed; generate the print pack again for the current result.');
+    };
+    form.addEventListener('input', onFormInput);
+    form.addEventListener('change', onFormInput);
+    const householdLabelInput = root.querySelector(
+        'input[name="protectionPrintHouseholdLabel"]',
+    );
+    if (householdLabelInput) householdLabelInput.addEventListener('input', onFormInput);
+    const generateButton = root.querySelector('[data-coverage-gap-print-generate]');
+    if (generateButton) {
+        generateButton.addEventListener('click', async () => {
+            // Capture the generation and result this request is for;
+            // if either is superseded while the request is in
+            // flight, the late response (or error) is discarded and
+            // the invalidation message stands.
+            packGeneration += 1;
+            const generation = packGeneration;
+            const capturedResult = currentResult;
+            const superseded = () =>
+                generation !== packGeneration || capturedResult !== currentResult;
+            try {
+                if (capturedResult === null) {
+                    throw new Error(
+                        'Analyse the coverage gap first; there is no result to print yet.',
+                    );
+                }
+                const householdLabel =
+                    root.querySelector('input[name="protectionPrintHouseholdLabel"]')?.value ?? '';
+                const request = buildProtectionPrintPackRequest({
+                    result: capturedResult,
+                    sectionHtml: renderCoverageGapResultHtml(capturedResult),
+                    householdLabel,
+                    asOfDate: todayIstDate(),
+                });
+                const pack = await generateProtectionPrintPack(
+                    request,
+                    options.fetchImpl ?? fetch,
+                );
+                if (superseded()) return;
+                generatedPackHtml = pack.html;
+                if (printPreview) {
+                    // Preview is the literal generated pack document,
+                    // byte-identical to what Print sends to the printer.
+                    printPreview.srcdoc = pack.html;
+                    printPreview.hidden = false;
+                }
+                if (printButton) printButton.disabled = false;
+                if (printStatus) {
+                    printStatus.textContent =
+                        'Print pack generated on demand; nothing was persisted. ' +
+                        'Preview below is exactly what prints.';
+                }
+            } catch (error) {
+                if (superseded()) return;
+                invalidatePack(
+                    error instanceof Error
+                        ? error.message
+                        : 'The print pack could not be generated.',
+                );
+            }
+        });
+    }
+    if (printButton) {
+        printButton.addEventListener('click', () => {
+            if (generatedPackHtml === null) return;
+            const printWindow = window.open('', '_blank');
+            if (!printWindow) {
+                if (printStatus) {
+                    printStatus.textContent =
+                        'Allow pop-ups for this local dashboard to print the generated pack.';
+                }
+                return;
+            }
+            printWindow.opener = null;
+            printWindow.document.open();
+            printWindow.document.write(generatedPackHtml);
+            printWindow.document.close();
+            printWindow.setTimeout(() => {
+                if (!printWindow.closed) {
+                    printWindow.focus();
+                    printWindow.print();
+                }
+            }, 250);
+        });
+    }
     form.addEventListener('submit', (event) => {
         event.preventDefault();
         const output = form.querySelector('[data-coverage-gap-output]');
@@ -231,10 +396,15 @@ export function mountCoverageGapWorkspace(root, options = {}) {
                 insurancePolicies: options.insurancePolicies ?? [],
                 assetOptions: options.assetOptions ?? [],
             });
+            currentResult = result;
+            invalidatePack('Inputs changed; generate the print pack again for the current result.');
             if (resultRoot) resultRoot.innerHTML = renderCoverageGapResultHtml(result);
             if (output) output.textContent = 'Coverage gap analysed from the inputs shown.';
             if (typeof options.onSaveInputs === 'function') options.onSaveInputs(inputs);
         } catch (error) {
+            // A failed re-analysis means the form no longer matches
+            // the analysed result; any generated pack is stale.
+            invalidatePack('Inputs changed; generate the print pack again for the current result.');
             if (output) {
                 output.textContent = error instanceof Error
                     ? error.message : 'The coverage gap could not be analysed.';

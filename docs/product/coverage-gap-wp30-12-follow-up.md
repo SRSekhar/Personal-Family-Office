@@ -71,3 +71,17 @@ integration) lands and is verified on main.
   scoped (coordinate with WP30-16 print pack), and the browser
   journey step (enter needs → gap with formula; blank line refuses;
   320/375px) — CI-only evidence.
+
+## Phase 3 N5 — protection print pack
+
+The protection-report section scoped above now exists
+(generate-on-demand, D-N5 A, nothing persisted): reports-package
+builder `ProtectionCoveragePrintSection.ts` plus the coverage-gap
+workspace print panel posting to the existing print-pack route,
+previewing the literal generated pack before printing. Blank needs
+lines print as cannot-compute naming the line; excluded policies
+print with reasons; the professional-validation banner prints with
+the section. Other report sections remain an explicit unavailable
+section in this print action until the WP30-16 dashboard builder
+wiring lands (shell lane, with its journey step). No
+income-multiple/HLV view and no adequacy verdict — arithmetic only.

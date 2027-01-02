@@ -234,6 +234,16 @@ export type {
 } from './PrintReportPack.js';
 
 export {
+    PROTECTION_PRINT_DISCLOSURES,
+    PROTECTION_PRINT_SECTION_ID,
+    PROTECTION_PRINT_SECTION_TITLE,
+    PROTECTION_PRINT_SOURCE_LABEL,
+    buildProtectionCoveragePrintSection,
+    deriveProtectionPrintDataLabel,
+} from './ProtectionCoveragePrintSection.js';
+export type { ProtectionCoveragePrintSectionOptions } from './ProtectionCoveragePrintSection.js';
+
+export {
     CONTEXT_PACK_BRIDGE_RECORDS_SCHEMA_VERSION,
     CONTEXT_PACK_EXPORT_DISABLED_MESSAGE,
     CONTEXT_PACK_EXPORT_ENABLEMENT_SCHEMA_VERSION,
