@@ -134,14 +134,16 @@ describe('home visualisation wiring (Mission R Day 9 slice A)', () => {
         // provenance mount: 61 / 61 (one new route, asserted);
         // WP30-05B-3 screening mount: 62 / 62;
         // WP30-05B-4 goal earmarking mount: 63 / 63;
-        // WP30-05B-5 scenario lab mount: 64 / 64.
+        // WP30-05B-5 scenario lab mount: 64 / 64;
+        // WP30-05B-6 smallcase mount: 65 / 65.
         const navHrefs = [...html.matchAll(/class="nav-item[^"]*" href="([^"]+)"/g)]
             .map((match) => match[1]);
-        expect(navHrefs).toHaveLength(64);
-        expect(new Set(navHrefs).size).toBe(64);
+        expect(navHrefs).toHaveLength(65);
+        expect(new Set(navHrefs).size).toBe(65);
         expect(navHrefs).toContain('#research-screening');
         expect(navHrefs).toContain('#figure-provenance');
         expect(navHrefs).toContain('#goal-earmarking');
         expect(navHrefs).toContain('#scenario-lab');
+        expect(navHrefs).toContain('#smallcase-ppf-nps');
     });
 });

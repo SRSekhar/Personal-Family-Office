@@ -16,7 +16,9 @@
  * the goal earmarking workspace as route 63
  * (`#goal-earmarking`, under Planning); WP30-05B-5 mounted
  * the scenario lab workspace as route 64 (`#scenario-lab`,
- * under Planning), and
+ * under Planning); WP30-05B-6 mounted the smallcase/PPF/NPS
+ * workspace as route 65 (`#smallcase-ppf-nps`, under Wealth),
+ * and
  * no destination is a dead end — each declares a default route
  * that is one of its own routes. `app.js` resolves the active
  * destination and breadcrumb through this registry; the tests pin
@@ -79,6 +81,7 @@ export const IA_DESTINATIONS = deepFreeze([
             ['investment-period-comparison', 'Historical comparison'],
             ['investment-performance', 'Investment returns'],
             ['tax-lots', 'Tax lots & gains'],
+            ['smallcase-ppf-nps', 'Baskets, PPF & NPS'],
         ]),
     },
     {
