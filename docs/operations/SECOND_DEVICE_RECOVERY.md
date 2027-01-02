@@ -16,6 +16,12 @@ Use a separate authorized device, the same application commit, supported Node an
 4. On interruption keep all processes stopped. Preserve originals, partial files, markers and both manifests. Compare each target to original and intended hashes. Reconcile any third version manually. A process crash can leave a mixed set. Never blindly roll back a newer commit. See PAPER_LOCK_RECOVERY.md for abandoned locks.
 5. Start one isolated instance with external integrations disabled. Confirm read-only reports and history match, then stop it. Record results, omissions and evidence paths. A real second-device pass requires evidence from two distinct devices. No such pass is asserted here.
 
+Software verification (`verify-backups.mjs`, scheduled wrapper) is
+same-machine evidence only and states in every report that the
+physical two-device drill is **not performed**. Do not cite a
+passing verification, restore drill, or round-trip hash match as a
+second-device pass.
+
 ## Two-device acceptance sheet (physical result pending)
 
 Use clean disposable Windows accounts on A and B with no existing PFO data, credentials, environment overrides or running services. Disconnect external integrations. On each record a pseudonymous device label, Windows build (Get-CimInstance Win32_OperatingSystem | Select-Object Version,BuildNumber), git rev-parse HEAD, node -v, pnpm -v and node -p "process.versions.sqlite". Require identical source, lockfile, Node and pnpm. Run pnpm install --frozen-lockfile and pnpm build. Record UTC start and finish with (Get-Date).ToUniversalTime().ToString('o').

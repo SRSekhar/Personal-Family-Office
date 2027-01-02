@@ -92,6 +92,44 @@ status-file format, stale-backup detection, and the overlap lock.
 Retention and rotation remain manual owner decisions; scheduling
 never deletes a backup.
 
+## Verification reporting and restore round-trip evidence (N9)
+
+`node scripts/ops/verify-backups.mjs --drill latest [--json]` is the
+software confidence check. Its report (JSON and text) always carries
+these disclosures, and a pass must be read with them:
+
+- **Physical two-device drill NOT performed** by this check. It is a
+  same-machine isolated rehearsal only, never a second-device pass;
+  the physical drill still needs the owner and a second device (see
+  `SECOND_DEVICE_RECOVERY.md`).
+- **Non-destructive:** verification and drills never delete, rotate,
+  prune or overwrite backups. Retention stays a manual owner
+  decision; no destructive retention is implemented.
+- **Restore never enables 15C context-pack export.** Export
+  enablement is not carried in a backup, restoring one is not owner
+  approval, and a backup whose payload carries
+  `contextPackExportEnablement` fails verification. Bridge records
+  (hash-only share log + inbox) are reported with counts; absent
+  records report `null`, never zero.
+- **Side stores have no single-writer/CAS guarantee**
+  (A01-C06-01 disclosure): run one writer. A verified bundle does
+  not prove concurrent writers were safe. The bundle report names
+  the durable-automation store status as recorded
+  (present/absent/not-configured) — automation pause state travels
+  verbatim inside that store, and no paused/running verdict is
+  guessed when it is absent.
+
+The SQLite drill copies the backup into an isolated temp directory,
+opens it as a live workspace, then **re-backs it up and reopens that
+re-backup**: the report's `roundTrip` evidence requires the canonical
+payload SHA-256 and every collection count to match exactly, with no
+export enablement appearing. The scheduled wrapper
+(`scheduled-backup-verification.mjs`) records side-store bundle
+counts in its status summary alongside SQLite/managed/drill counts,
+plus the same disclosures in short form; a legacy directory with no
+side-store bundle reports that not-ok entry in the summary even when
+the overall run passes, so bundle coverage is never hidden.
+
 ## Create a portable backup
 
 1. Start the local dashboard with `pnpm dashboard:serve`.

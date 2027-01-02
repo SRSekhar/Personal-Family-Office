@@ -353,6 +353,67 @@ describe('verify-backups CLI', () => {
         expect(report.sideStores[0].problems.join(' ')).toMatch(/manifest/u);
     }, 30000);
 
+    it('reports N9 disclosures, round-trip evidence and 15C absence (missing is not zero)', async () => {
+        const { databasePath } = await makeSqliteBackup();
+        createSideStoreBackup({ storePaths: {}, backupDirectory: databasePath + '.backups' });
+        const result = await runCli(['--database-path', databasePath, '--drill', 'latest', '--json']);
+        expect(result.code).toBe(0);
+        const report = JSON.parse(result.stdout);
+        expect(report.disclosures.join(' ')).toMatch(/two-device drill NOT performed/u);
+        expect(report.disclosures.join(' ')).toMatch(/never delete, rotate, prune/u);
+        expect(report.disclosures.join(' ')).toMatch(/Restore never enables 15C/u);
+        expect(report.disclosures.join(' ')).toMatch(/single-writer\/CAS/u);
+        expect(report.sqlite[0].payloadSha256).toMatch(/^[a-f0-9]{64}$/u);
+        // No bridge records in this fixture: null counts, not zero,
+        // and no export enablement carried.
+        expect(report.sqlite[0].contextPack).toEqual({
+            bridgeRecordsPresent: false,
+            shareLogEntryCount: null,
+            inboxRecordCount: null,
+            quarantinedCount: null,
+            hashOnlyShareLog: null,
+            exportEnablementCarried: false,
+        });
+        expect(report.drills[0].roundTrip.payloadHashMatches).toBe(true);
+        expect(report.drills[0].roundTrip.collectionCountsMatch).toBe(true);
+        expect(report.drills[0].roundTrip.exportEnablementCarried).toBe(false);
+        expect(report.drills[0].roundTrip.payloadSha256).toBe(report.sqlite[0].payloadSha256);
+        // Automation store status is reported as recorded in the
+        // bundle (not-configured here), never a guessed pause verdict.
+        expect(report.sideStores[0].durableAutomationStoreStatus).toBe('not-configured');
+        const text = await runCli(['--database-path', databasePath, '--drill', 'latest']);
+        expect(text.stdout).toContain('round-trip hash/counts match');
+        expect(text.stdout).toContain('NOTE Physical two-device drill NOT performed');
+    }, 30000);
+
+    it('fails verification when a backup carries 15C export enablement', async () => {
+        const { databasePath, backup } = await makeSqliteBackup();
+        const corruptRoot = await mkdtemp(join(tmpdir(), 'pfo-verify-enable-'));
+        temporaryDirectories.push(corruptRoot);
+        const corruptDir = join(corruptRoot, 'backups');
+        const { copyFile, mkdir } = await import('node:fs/promises');
+        const { DatabaseSync } = await import('node:sqlite');
+        await mkdir(corruptDir, { recursive: true });
+        const copyPath = join(corruptDir, backup.filename);
+        await copyFile(backup.path, copyPath);
+        const database = new DatabaseSync(copyPath);
+        try {
+            const row = database.prepare('SELECT payload_json FROM workspace_snapshot WHERE singleton = 1').get();
+            const payload = JSON.parse(row.payload_json);
+            payload.contextPackExportEnablement = { history: [] };
+            database.prepare('UPDATE workspace_snapshot SET payload_json = ? WHERE singleton = 1')
+                .run(JSON.stringify(payload));
+        } finally {
+            database.close();
+        }
+        const result = await runCli(['--database-path', databasePath, '--backups-dir', corruptDir, '--json']);
+        expect(result.code).toBe(1);
+        const report = JSON.parse(result.stdout);
+        expect(report.sqlite[0].ok).toBe(false);
+        expect(report.sqlite[0].problems.join(' ')).toMatch(/restore must never enable 15C export/u);
+        expect(report.sqlite[0].contextPack.exportEnablementCarried).toBe(true);
+    }, 30000);
+
     it('refuses a drill target that does not exist', async () => {
         const { databasePath } = await makeSqliteBackup();
         const result = await runCli([

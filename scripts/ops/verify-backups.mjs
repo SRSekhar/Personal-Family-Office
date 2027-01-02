@@ -64,6 +64,49 @@ const MANAGED_BACKUP_FORMAT_VERSION_CURRENT = 4;
 const EXPECTED_WORKSPACE_SCHEMA_VERSION = 16;
 const MAX_MANIFEST_BYTES = 16 * 1024 * 1024;
 
+/**
+ * N9 disclosures carried in every report (JSON and text). A passing
+ * same-machine verification/drill is software evidence only: it is
+ * not the physical two-device drill, it deletes nothing, and it
+ * never enables 15C context-pack export.
+ */
+export const BACKUP_VERIFICATION_DISCLOSURES = Object.freeze([
+    'Physical two-device drill NOT performed by this check; same-machine isolated rehearsal only, never a second-device pass.',
+    'Non-destructive: verification and drills never delete, rotate, prune or overwrite backups; retention stays a manual owner decision.',
+    'Restore never enables 15C context-pack export: export enablement is not carried in a backup and restoring one is not owner approval.',
+    'Side stores have no single-writer/CAS guarantee (A01-C06-01 disclosure): run one writer; a verified bundle does not prove concurrent writers were safe.',
+]);
+
+function canonicalJson(value) {
+    if (value === null || typeof value !== 'object') return JSON.stringify(value);
+    if (Array.isArray(value)) return '[' + value.map(canonicalJson).join(',') + ']';
+    return '{' + Object.keys(value).sort().map((key) => JSON.stringify(key) + ':' + canonicalJson(value[key])).join(',') + '}';
+}
+
+export function payloadSha256(payload) {
+    return createHash('sha256').update(canonicalJson(payload), 'utf8').digest('hex');
+}
+
+/**
+ * 15C evidence for a workspace payload. Absent bridge records report
+ * null counts (missing is not zero). Enablement must never be
+ * carried: its presence is reported so verification can fail closed.
+ */
+export function contextPackEvidence(payload) {
+    const records = payload?.contextPackBridgeRecords;
+    const present = records !== undefined && records !== null && typeof records === 'object';
+    const shareLog = present && Array.isArray(records.shareLog) ? records.shareLog : null;
+    const inbox = present && Array.isArray(records.inbox) ? records.inbox : null;
+    return {
+        bridgeRecordsPresent: present,
+        shareLogEntryCount: shareLog === null ? null : shareLog.length,
+        inboxRecordCount: inbox === null ? null : inbox.length,
+        quarantinedCount: inbox === null ? null : inbox.filter((r) => r?.status === 'quarantined').length,
+        hashOnlyShareLog: shareLog === null ? null : shareLog.every((e) => typeof e?.packHash === 'string' && e.packHash.length > 0 && !('pack' in e) && !('fields' in e) && !('content' in e)),
+        exportEnablementCarried: Boolean(payload) && Object.prototype.hasOwnProperty.call(payload, 'contextPackExportEnablement'),
+    };
+}
+
 function usageError(message) {
     return { usage: message };
 }
@@ -494,6 +537,9 @@ async function verifySqliteBackup(filePath, filename) {
                 } catch (error) {
                     problems.push(`Workspace payload failed per-record validation: ${error instanceof Error ? error.message : String(error)}`);
                 }
+                if (contextPackEvidence(payload).exportEnablementCarried) {
+                    problems.push('Workspace payload carries contextPackExportEnablement; restore must never enable 15C export, so this backup fails verification.');
+                }
                 const recordIds = new Set();
                 for (const record of payload.records) {
                     if (!record || typeof record.id !== 'string' || !record.id.trim() || recordIds.has(record.id)) {
@@ -528,6 +574,9 @@ async function verifySqliteBackup(filePath, filename) {
                     ? familyWealth.parsed.liabilities.length : null,
                 accountLinksPresent: accountLinks.present,
                 accountLinkCount: accountLinks.present ? accountLinks.parsed.length : null,
+                payloadSha256: payload ? payloadSha256(payload) : null,
+                contextPack: payload ? contextPackEvidence(payload) : null,
+                restoreDrillRecordPresent: Boolean(payload?.restoreDrillRecord),
             };
         }
     } catch (error) {
@@ -577,6 +626,32 @@ async function drillSqliteBackup(filePath, filename, WorkspaceDatabase) {
             const { workspaceCollectionCounts } = await import('../dashboard/workspace-database.mjs');
             const familyWealth = database.getFamilyWealth();
             const accountLinks = database.getAccountLinks();
+            // N9 round-trip evidence: re-backup the drilled copy and
+            // reopen that backup in isolation; payload hash and
+            // collection counts must match exactly, and the round
+            // trip must not introduce export enablement.
+            const beforeHash = payloadSha256(workspace.payload);
+            const beforeCounts = workspaceCollectionCounts(workspace.payload);
+            const rebackup = await database.createOnlineBackup();
+            const reopened = new WorkspaceDatabase(rebackup.path);
+            let roundTrip;
+            try {
+                const reopenedWorkspace = reopened.getWorkspace();
+                const afterHash = reopenedWorkspace ? payloadSha256(reopenedWorkspace.payload) : null;
+                const afterCounts = reopenedWorkspace ? workspaceCollectionCounts(reopenedWorkspace.payload) : null;
+                roundTrip = {
+                    payloadSha256: beforeHash,
+                    rebackupPayloadSha256: afterHash,
+                    payloadHashMatches: afterHash === beforeHash,
+                    collectionCountsMatch: JSON.stringify(afterCounts) === JSON.stringify(beforeCounts),
+                    exportEnablementCarried: reopenedWorkspace ? contextPackEvidence(reopenedWorkspace.payload).exportEnablementCarried : null,
+                };
+            } finally {
+                reopened.close();
+            }
+            if (!roundTrip.payloadHashMatches || !roundTrip.collectionCountsMatch || roundTrip.exportEnablementCarried) {
+                return { filename, ok: false, problems: ['Restore round-trip evidence mismatch: re-backup payload hash/counts differ or export enablement appeared.'], roundTrip };
+            }
             return {
                 filename,
                 ok: true,
@@ -592,6 +667,10 @@ async function drillSqliteBackup(filePath, filename, WorkspaceDatabase) {
                     ? familyWealth.record.liabilities.length : null,
                 accountLinksPresent: Boolean(accountLinks),
                 accountLinkCount: accountLinks ? accountLinks.accountLinks.length : null,
+                payloadSha256: beforeHash,
+                contextPack: contextPackEvidence(workspace.payload),
+                restoreDrillRecordPresent: Boolean(workspace.payload.restoreDrillRecord),
+                roundTrip,
             };
         } finally {
             database.close();
@@ -620,7 +699,7 @@ async function main(argv) {
         await import('../dashboard/workspace-database.mjs');
     const databasePath = args.databasePath ? resolve(args.databasePath) : resolveDatabasePath();
     const backupsDir = args.backupsDir ? resolve(args.backupsDir) : databasePath + '.backups';
-    const report = { sqlite: [], sideStores: [], managed: [], drills: [] };
+    const report = { sqlite: [], sideStores: [], managed: [], drills: [], disclosures: [...BACKUP_VERIFICATION_DISCLOSURES] };
     let failed = false;
 
     const sqliteFiles = await listFiles(backupsDir, SQLITE_BACKUP_PATTERN);
@@ -654,6 +733,11 @@ async function main(argv) {
                 createdAt: bundle.createdAt,
                 ok: true,
                 stores: bundle.stores.map((store) => ({ id: store.id, status: store.status })),
+                // Automation pause state travels verbatim inside the
+                // durable-automation store; report its bundle status
+                // (present/absent/not-configured), never a guessed
+                // paused/running verdict when the store is absent.
+                durableAutomationStoreStatus: bundle.stores.find((store) => store.id === 'durableAutomation')?.status ?? null,
             });
         }
         for (const invalid of listed.invalid) {
@@ -799,7 +883,7 @@ async function main(argv) {
             if (result.kind === 'sqlite') {
                 lines.push(
                     result.ok
-                        ? `PASS drill sqlite ${result.filename}: restored in isolation, integrity ok, schema v${result.schemaVersion}, ${result.recordCount} records, ${result.investmentTransactionCount} investment transactions, ${result.ledgerImportTemplateCount} import templates, ${result.ledgerPendingReviewItemCount} pending-review items, ${result.ledgerReconciliationHistoryEntryCount} reconciliation-history entries`
+                        ? `PASS drill sqlite ${result.filename}: restored in isolation, integrity ok, round-trip hash/counts match, schema v${result.schemaVersion}, ${result.recordCount} records, ${result.investmentTransactionCount} investment transactions, ${result.ledgerImportTemplateCount} import templates, ${result.ledgerPendingReviewItemCount} pending-review items, ${result.ledgerReconciliationHistoryEntryCount} reconciliation-history entries`
                         : `FAIL drill sqlite ${result.filename ?? ''}: ${result.problems.join(' ')}`,
                 );
             } else {
@@ -810,6 +894,7 @@ async function main(argv) {
                 );
             }
         }
+        for (const disclosure of report.disclosures) lines.push(`NOTE ${disclosure}`);
         lines.push(
             failed
                 ? 'RESULT: FAILED — see failures above.'

@@ -453,6 +453,12 @@ function summarize(report) {
     });
     return {
         sqlite: count(report.sqlite),
+        // N9: side-store bundles are part of the verdict, so their
+        // counts belong in the status summary too — omitting them
+        // hid bundle coverage from monitors. Note a legacy directory
+        // with no bundle reports one not-ok entry here while the
+        // overall run can still pass (see verify-backups.mjs).
+        sideStores: count(report.sideStores),
         managed: count(report.managed),
         drills: count(report.drills),
     };
@@ -637,6 +643,15 @@ async function main(argv) {
             stale,
             replacedStaleLock: lock.replacedStaleLock,
             problems,
+            // N9 disclosures (short form; full text in the
+            // verify-backups report). A passing scheduled check is
+            // same-machine software evidence only.
+            disclosures: [
+                'physical-two-device-drill-not-performed',
+                'non-destructive-no-retention-deletion',
+                'restore-never-enables-15c-export',
+                'side-stores-no-single-writer-cas',
+            ],
             // Deliberately no embedded verification report: the
             // status file is counts/timestamps/problem summaries
             // only (see header). Re-run verify-backups for detail.
@@ -644,7 +659,7 @@ async function main(argv) {
         await writeAtomically(settings.statusFile, JSON.stringify(status, null, 2) + '\n');
         process.stdout.write(
             ok
-                ? `PASS scheduled verification: ${status.summary.sqlite.passed}/${status.summary.sqlite.checked} SQLite, ` +
+                ? `PASS scheduled verification: ${status.summary.sqlite.passed}/${status.summary.sqlite.checked} SQLite, ${status.summary.sideStores.passed}/${status.summary.sideStores.checked} side-store bundles, ` +
                       `${status.summary.drills.passed}/${status.summary.drills.checked} drills; status written to ${settings.statusFile}.\n`
                 : `FAIL scheduled verification: ${problems.join(' ')} Status written to ${settings.statusFile}.\n`,
         );
