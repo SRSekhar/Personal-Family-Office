@@ -640,7 +640,15 @@ try {
             .waitFor({ timeout: 5000 });
         await desk.locator('#review-result').getByText(/snapshot prompt-only, no automatic capture/)
             .waitFor({ timeout: 5000 });
-        await desk.locator('#review-result').getByText(/Last timer tick: none yet \/ next timer tick:/)
+        await desk.locator('#review-result').getByText(/Last timer tick: none yet \(age unknown/)
+            .waitFor({ timeout: 5000 });
+        await desk.locator('#review-result').getByText(/Next timer tick: .*\(in /)
+            .waitFor({ timeout: 5000 });
+        await desk.locator('#review-result')
+            .getByText(/Template snapshot-capture-prompt — stated output only: prompt record only/)
+            .waitFor({ timeout: 5000 });
+        await desk.locator('#review-result')
+            .getByText('Ages are shown as ages only; no freshness verdict or threshold is applied here.')
             .waitFor({ timeout: 5000 });
         await desk.locator('#review-result').getByText('Missed while off or paused: none reported.')
             .waitFor({ timeout: 5000 });
@@ -675,10 +683,17 @@ try {
             paused = route.request().method() === 'POST';
             return route.fulfill({ json: { job: { status: 'paused' } } });
         });
+        await desk.route('**/api/v1/automation/jobs/fixture/resume', route => {
+            paused = route.request().method() !== 'POST';
+            return route.fulfill({ json: { job: { status: 'active' } } });
+        });
         await desk.locator('#review-jobs').click();
         await desk.getByText('Pause job', { exact: true }).click();
         await desk.getByText('Paused fixture', { exact: true }).waitFor({ timeout: 5000 });
         assert.equal(paused, true);
+        await desk.getByText('Resume job', { exact: true }).click();
+        await desk.getByText('Resumed fixture', { exact: true }).waitFor({ timeout: 5000 });
+        assert.equal(paused, false);
         await desk.route('**/api/v1/automation/jobs', route => route.fulfill({ status: 401, json: {} }));
         await desk.locator('#review-jobs').click();
         await desk.locator('#review-result').getByText(/Sign in/).waitFor({ timeout: 5000 });
