@@ -741,3 +741,14 @@ body{background:linear-gradient(180deg,#f7f9f6 0,#f3f6f2 340px,var(--pfo-color-b
 .scenario-lab-workspace thead th { background: var(--pfo-color-panel-soft); }
 .scenario-lab-workspace .scenario-lab-panel { border: 1px solid var(--pfo-color-line); border-radius: var(--pfo-radius-medium); padding: 12px; margin: 0 0 16px; background: var(--pfo-color-panel); }
 @media(max-width:680px){.scenario-lab-panel{padding:16px}}
+
+/* WP30-05B-6 smallcase/PPF/NPS mount container, token-only. */
+.smallcase-panel{margin-top:17px;padding:22px;min-width:0;overflow-wrap:anywhere}
+#smallcase-ppf-nps-host{min-width:0;max-width:100%}
+.smallcase-panel table{display:block;overflow-x:auto;max-width:100%;border-collapse:collapse}
+.smallcase-panel th,.smallcase-panel td{border-bottom:1px solid var(--pfo-color-line);padding:8px;text-align:left;vertical-align:top;overflow-wrap:anywhere}
+.smallcase-panel label{display:grid;gap:4px;margin:8px 0;color:var(--pfo-color-muted)}
+.smallcase-panel input,.smallcase-panel select{width:100%;max-width:100%;min-height:40px;padding:8px;border:1px solid var(--pfo-color-line-strong);border-radius:var(--pfo-radius-medium);background:var(--pfo-color-panel);color:var(--pfo-color-ink);font:inherit}
+.smallcase-panel button{min-height:40px;padding:8px 16px;border:1px solid var(--pfo-color-accent);border-radius:var(--pfo-radius-medium);background:var(--pfo-color-accent-soft);color:var(--pfo-color-ink);font:inherit;cursor:pointer}
+.smallcase-panel :focus-visible{outline:3px solid var(--pfo-color-focus-ring);outline-offset:2px}
+@media(max-width:680px){.smallcase-panel{padding:16px}}

@@ -47,6 +47,8 @@ import { mountProvenanceWorkspace } from './provenance-workspace.js';
 import { mountResearchScreeningWorkspace } from './research-screening-workspace.js';
 import { mountGoalEarmarkingWorkspace } from './goal-earmarking-workspace.js';
 import { mountScenarioLabWorkspace } from './scenario-lab-workspace.js';
+import { mountSmallcasePpfNpsWorkspace } from './smallcase-ppf-nps-workspace.js';
+import { SMALLCASE_PPF_NPS_STORAGE_NAMESPACE, emptySmallcasePpfNpsRecords, validateSmallcasePpfNpsRecords } from './smallcase-ppf-nps.js';
 import { filterFinancialRecords } from './record-filter.js';
 import { sortFinancialRecords } from './record-sort.js';
 import { CrossTabDivergenceError, RESTORE_IN_PROGRESS_STORAGE_KEY, assertCollectionUnchanged, assertRecordFormUnchanged, captureRecordFormBaseline, clearRestoreMarker, findStoredCollectionRecord, noteCollectionBaseline, persistJson, readJsonArray, readRestoreMarker, restoreStorageSnapshot, writeCollectionGuarded, writeRestoreMarker } from './storage.js';
@@ -5473,6 +5475,85 @@ function renderScenarioLab() {
 }
 window.addEventListener('hashchange', renderScenarioLab);
 renderScenarioLab();
+
+// WP30-05B-6 mount: smallcase/PPF/NPS workspace, route
+// #smallcase-ppf-nps under Wealth (nav + IA route are this
+// slice's; backup wiring and saved-run persistence are 07C).
+// Records are read from the optional-collection mirror when
+// present and validated whole; absent storage is the empty
+// record set, corrupt storage is reported and left untouched.
+// Account cards join only to a recorded manual holding whose id
+// and asset class match the record — an unmatched record is
+// named as cannot-compute, never joined by guesswork.
+let smallcaseMounted = false;
+function renderSmallcasePpfNps() {
+    if (window.location.hash !== '#smallcase-ppf-nps' || smallcaseMounted) return;
+    const host = $('#smallcase-ppf-nps-host');
+    if (!host) return;
+    const status = $('#smallcase-ppf-nps-status');
+    let records = emptySmallcasePpfNpsRecords();
+    if (localStorage.getItem(SMALLCASE_PPF_NPS_STORAGE_NAMESPACE) !== null) {
+        try {
+            records = validateSmallcasePpfNpsRecords(
+                sharedWorkspaceSnapshot().read(SMALLCASE_PPF_NPS_STORAGE_NAMESPACE));
+        } catch (error) {
+            host.replaceChildren();
+            const message = document.createElement('p');
+            message.className = 'form-note';
+            message.textContent = 'Cannot compute — the saved basket/PPF/NPS records could not be validated ('
+                + (error instanceof Error ? error.message : String(error))
+                + '), so nothing is shown rather than guessed. The stored records were left untouched.';
+            host.append(message);
+            if (status) status.textContent = 'Saved records invalid — left untouched';
+            smallcaseMounted = true;
+            return;
+        }
+    }
+    const holdings = readFamilyRegistryCollections().familyManualHoldings;
+    const accountCards = [];
+    const unmatched = [];
+    for (const record of records.accountRecords) {
+        const holding = holdings.find((item) => item.id === record.linkedHoldingId
+            && item.assetClass === record.schemeLabel);
+        if (holding) {
+            accountCards.push({
+                record,
+                holding: {
+                    id: holding.id,
+                    assetClass: holding.assetClass,
+                    valueMinorUnits: holding.valueMinorUnits,
+                    valuationBasis: holding.valuationBasis,
+                    valuationSource: holding.valuationSource,
+                },
+                today: new Date().toISOString().slice(0, 10),
+            });
+        } else {
+            unmatched.push(record);
+        }
+    }
+    mountSmallcasePpfNpsWorkspace(host, {
+        baskets: records.baskets,
+        accountCards,
+        savedWhatIfRuns: records.savedWhatIfRuns,
+    });
+    for (const record of unmatched) {
+        const note = document.createElement('p');
+        note.className = 'form-note';
+        note.textContent = 'Cannot compute — ' + record.schemeLabel.toUpperCase()
+            + ' account record ' + record.id + ' links to holding ' + record.linkedHoldingId
+            + ', which is not recorded as a ' + record.schemeLabel
+            + ' manual holding, so no balance is shown for it. Missing is not ₹0.';
+        host.append(note);
+    }
+    smallcaseMounted = true;
+    if (status) {
+        status.textContent = records.baskets.length + ' basket(s), '
+            + records.accountRecords.length + ' PPF/NPS record(s) — manual only, no statutory rules';
+    }
+}
+window.addEventListener('hashchange', renderSmallcasePpfNps);
+renderSmallcasePpfNps();
+
 
 
 

@@ -53,6 +53,10 @@
  *      scenarios compared through the real route (exact-zero
  *      delta, caller order, disclosures + disclaimer visible),
  *      and 320/375px containment. No dialog is opened.
+ *   2K. Baskets, PPF & NPS (WP30-05B-6) — no baskets recorded,
+ *      what-if fields all blank with no preselected option, an
+ *      empty run refused naming the missing owner assumptions,
+ *      and 320/375px containment. No dialog is opened.
  *   2B. Ledger seeding — the synthetic ledger is seeded from the
  *      family account ids step 2 created (the ledger account ids
  *      match the family account ids here only because the seed copies
@@ -174,7 +178,7 @@ const NAV_TARGETS = [
     '#asset-class-fixed-income-retirement', '#asset-class-real-estate', '#family-wealth', '#shared-ownership',
     '#investment-ledger', '#investment-cash-ledger', '#investment-allocation-workspace',
     '#investment-exposure-workspace', '#investment-exposure-policy-workspace',
-    '#investment-drawdown-calendar', '#investment-period-comparison', '#investment-performance', '#tax-lots',
+    '#investment-drawdown-calendar', '#investment-period-comparison', '#investment-performance', '#tax-lots', '#smallcase-ppf-nps',
     '#instrument-classification-workspace', '#research-screening',
     '#fire-planner', '#fire-simulator', '#goal-tracker', '#goal-earmarking', '#scenario-lab', '#cash-flow', '#loan-calculator', '#return-risk-analysis',
     '#growth-projection', '#cagr-calculator', '#tax-estimator', '#research',
@@ -1269,6 +1273,45 @@ tracker.step('2L. scenario lab mount');
     }
     await page.setViewportSize({ width: 1280, height: 720 });
     assertNoPageErrors(pageErrors, 'scenario lab mount');
+
+tracker.step('2K. smallcase ppf nps mount');
+    // 2K. Baskets, PPF & NPS (WP30-05B-6): nothing recorded yet,
+    // and the what-if refuses an empty run naming every missing
+    // owner assumption instead of defaulting any rate or rule.
+    await page.goto(baseUrl + '#smallcase-ppf-nps', { waitUntil: 'load' });
+    const smallcasePanel = page.locator('#smallcase-ppf-nps');
+    await smallcasePanel.getByText('No baskets recorded.').waitFor({ timeout: 10000 });
+    assert.equal(await page.locator('.nav-item[href="#smallcase-ppf-nps"]').getAttribute('aria-current'), 'page');
+    assert.equal(await smallcasePanel.locator('[data-smallcase-ppf-nps-what-if] input').evaluateAll(
+        (inputs) => inputs.every((input) => input.value === '')), true,
+        'what-if fields start blank — no prefilled rate or amount');
+    assert.equal(await smallcasePanel.locator('[data-smallcase-ppf-nps-what-if] select').evaluateAll(
+        (selects) => selects.every((select) => select.value === '')), true,
+        'what-if selects start unchosen — nothing preselected');
+    // Empty run: native required-field validation blocks the submit
+    // (the parse-level refusal naming each missing assumption is
+    // unit-tested); no result is produced from blank assumptions.
+    await smallcasePanel.getByRole('button', { name: 'Run what-if' }).click();
+    assert.equal(await smallcasePanel.locator('[data-smallcase-ppf-nps-what-if]')
+        .evaluate((form) => form.checkValidity()), false,
+        'empty what-if cannot run — every assumption is required');
+    const smallcaseText = await smallcasePanel.innerText();
+    assert.match(smallcaseText, /owner assumption — not a statutory rate\/rule/);
+    assert.match(smallcaseText, /No saved what-if runs\./);
+    for (const width of [375, 320]) {
+        await page.setViewportSize({ width, height: 800 });
+        assert.equal(await page.evaluate(() =>
+            globalThis.document.documentElement.scrollWidth
+                <= globalThis.document.documentElement.clientWidth + 1), true,
+            'no document horizontal overflow at ' + width + 'px on baskets/PPF/NPS');
+        assert.equal(await smallcasePanel.evaluate((node) =>
+            node.scrollWidth <= node.clientWidth + 1), true,
+            'baskets panel does not overflow at ' + width + 'px');
+        assert.equal(await page.getByRole('button', { name: 'Menu', exact: true }).count(), 1,
+            'exactly one Menu toggle at ' + width + 'px');
+    }
+    await page.setViewportSize({ width: 1280, height: 720 });
+    assertNoPageErrors(pageErrors, 'smallcase ppf nps mount');
 
     tracker.step('2B. ledger seeding');
     // 2B. Seed the ledger from the family account ids step 2 created,
