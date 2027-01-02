@@ -6,6 +6,7 @@ import { join, dirname } from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
+import { contextPackEvidence, payloadSha256 } from './verify-backups.mjs';
 import { WorkspaceDatabase } from '../dashboard/workspace-database.mjs';
 import { createSideStoreBackup } from '../dashboard/side-store-backup.mjs';
 import { BacktestDatasetWorkspace } from '../../packages/backtesting/dist/index.js';
@@ -151,6 +152,86 @@ async function makeManagedBackup() {
 // (the three heaviest timed out at ~5 s in the full run). The 30 s budget
 // follows the existing convention in backtesting-run-report.test.js; it
 // changes no assertion, only the time allowed for real I/O.
+describe('contextPackEvidence and payloadSha256 (raw-payload evidence)', () => {
+    it('reports present bridge records with counts and hash-only share log', () => {
+        expect(
+            contextPackEvidence({
+                contextPackBridgeRecords: {
+                    shareLog: [{ packHash: 'abc' }, { packHash: 'def' }],
+                    inbox: [{ status: 'quarantined' }, { status: 'accepted' }, { status: 'quarantined' }],
+                },
+            }),
+        ).toEqual({
+            bridgeRecordsPresent: true,
+            bridgeRecordsMalformed: false,
+            shareLogEntryCount: 2,
+            inboxRecordCount: 3,
+            quarantinedCount: 2,
+            hashOnlyShareLog: true,
+            exportEnablementCarried: false,
+        });
+    });
+
+    it('reports hashOnlyShareLog false when a share-log entry carries pack content', () => {
+        const evidence = contextPackEvidence({
+            contextPackBridgeRecords: {
+                shareLog: [{ packHash: 'abc', pack: { fields: [] } }],
+                inbox: [],
+            },
+        });
+        expect(evidence.hashOnlyShareLog).toBe(false);
+        expect(evidence.shareLogEntryCount).toBe(1);
+        expect(evidence.inboxRecordCount).toBe(0);
+        expect(evidence.quarantinedCount).toBe(0);
+    });
+
+    it('does not overstate malformed bridge records: malformed, null counts, hash-only unknown', () => {
+        for (const malformed of [null, 'records', [], {}, { shareLog: 'nope', inbox: [] }, { shareLog: [] }]) {
+            const evidence = contextPackEvidence({ contextPackBridgeRecords: malformed });
+            expect(evidence.bridgeRecordsPresent).toBe(true);
+            expect(evidence.bridgeRecordsMalformed).toBe(true);
+        }
+        expect(contextPackEvidence({ contextPackBridgeRecords: null })).toEqual({
+            bridgeRecordsPresent: true,
+            bridgeRecordsMalformed: true,
+            shareLogEntryCount: null,
+            inboxRecordCount: null,
+            quarantinedCount: null,
+            hashOnlyShareLog: null,
+            exportEnablementCarried: false,
+        });
+        // A non-object share-log entry is not hash-only evidence
+        // (and must not throw on the `in` checks).
+        expect(
+            contextPackEvidence({
+                contextPackBridgeRecords: { shareLog: ['abc', null], inbox: [] },
+            }).hashOnlyShareLog,
+        ).toBe(false);
+        // Absent is absent, not malformed and not zero.
+        expect(contextPackEvidence({})).toEqual({
+            bridgeRecordsPresent: false,
+            bridgeRecordsMalformed: false,
+            shareLogEntryCount: null,
+            inboxRecordCount: null,
+            quarantinedCount: null,
+            hashOnlyShareLog: null,
+            exportEnablementCarried: false,
+        });
+    });
+
+    it('canonical hash refuses undefined and non-finite numbers instead of colliding', () => {
+        expect(() => payloadSha256({ a: undefined })).toThrow(TypeError);
+        expect(() => payloadSha256({ a: Number.NaN })).toThrow(TypeError);
+        expect(() => payloadSha256([Number.POSITIVE_INFINITY])).toThrow(TypeError);
+        expect(() => payloadSha256({ a: () => 1 })).toThrow(TypeError);
+        // Key order does not matter; -0 stays distinct from 0.
+        expect(payloadSha256({ b: 1, a: 2 })).toBe(payloadSha256({ a: 2, b: 1 }));
+        expect(payloadSha256({ a: -0 })).not.toBe(payloadSha256({ a: 0 }));
+        // Unknown fields are part of the raw hash.
+        expect(payloadSha256({ a: 1, unknownField: true })).not.toBe(payloadSha256({ a: 1 }));
+    });
+});
+
 describe('verify-backups CLI', () => {
     it('verifies a real SQLite backup and passes a restore drill', async () => {
         const { databasePath } = await makeSqliteBackup();
@@ -342,7 +423,7 @@ describe('verify-backups CLI', () => {
         expect(ok.code).toBe(0);
         const okReport = JSON.parse(ok.stdout);
         expect(okReport.sideStores).toEqual([
-            expect.objectContaining({ id: bundle.id, ok: true }),
+            expect.objectContaining({ id: bundle.id, ok: true, status: 'verified' }),
         ]);
 
         await writeFile(join(bundle.directory, 'manifest.json'), '{"tampered":true}');
@@ -350,7 +431,134 @@ describe('verify-backups CLI', () => {
         expect(tampered.code).toBe(1);
         const report = JSON.parse(tampered.stdout);
         expect(report.sideStores[0].ok).toBe(false);
+        expect(report.sideStores[0].status).toBe('invalid');
         expect(report.sideStores[0].problems.join(' ')).toMatch(/manifest/u);
+    }, 30000);
+
+    it('reports N9 disclosures, round-trip evidence and 15C absence (missing is not zero)', async () => {
+        const { databasePath } = await makeSqliteBackup();
+        createSideStoreBackup({ storePaths: {}, backupDirectory: databasePath + '.backups' });
+        const result = await runCli(['--database-path', databasePath, '--drill', 'latest', '--json']);
+        expect(result.code).toBe(0);
+        const report = JSON.parse(result.stdout);
+        expect(report.disclosures.join(' ')).toMatch(/two-device drill NOT performed/u);
+        expect(report.disclosures.join(' ')).toMatch(/never delete, rotate, prune/u);
+        expect(report.disclosures.join(' ')).toMatch(/Restore never enables 15C/u);
+        expect(report.disclosures.join(' ')).toMatch(/single-writer\/CAS/u);
+        expect(report.sqlite[0].payloadSha256).toMatch(/^[a-f0-9]{64}$/u);
+        expect(report.sqlite[0].payloadSha256Basis).toBe('canonical-json-of-raw-payload-json');
+        // No bridge records in this fixture: null counts, not zero,
+        // and no export enablement carried.
+        expect(report.sqlite[0].contextPack).toEqual({
+            bridgeRecordsPresent: false,
+            bridgeRecordsMalformed: false,
+            shareLogEntryCount: null,
+            inboxRecordCount: null,
+            quarantinedCount: null,
+            hashOnlyShareLog: null,
+            exportEnablementCarried: false,
+        });
+        expect(report.drills[0].roundTrip.payloadHashMatches).toBe(true);
+        expect(report.drills[0].roundTrip.payloadSha256Basis).toBe('canonical-json-of-raw-payload-json');
+        expect(report.drills[0].roundTrip.collectionCountsMatch).toBe(true);
+        expect(report.drills[0].roundTrip.drilledCopyExportEnablementCarried).toBe(false);
+        expect(report.drills[0].roundTrip.rebackupExportEnablementCarried).toBe(false);
+        expect(report.drills[0].roundTrip.exportEnablementCarried).toBe(false);
+        expect(report.drills[0].roundTrip.payloadSha256).toBe(report.sqlite[0].payloadSha256);
+        expect(report.drills[0].roundTrip.rebackupPayloadSha256).toBe(report.sqlite[0].payloadSha256);
+        // Automation store status is reported as recorded in the
+        // bundle (not-configured here), never a guessed pause verdict.
+        expect(report.sideStores[0].durableAutomationStoreStatus).toBe('not-configured');
+        const text = await runCli(['--database-path', databasePath, '--drill', 'latest']);
+        expect(text.stdout).toContain('round-trip raw-payload hash/counts match');
+        expect(text.stdout).toContain('NOTE Physical two-device drill NOT performed');
+    }, 30000);
+
+    it('fails verification when a backup carries 15C export enablement', async () => {
+        const { databasePath, backup } = await makeSqliteBackup();
+        const corruptRoot = await mkdtemp(join(tmpdir(), 'pfo-verify-enable-'));
+        temporaryDirectories.push(corruptRoot);
+        const corruptDir = join(corruptRoot, 'backups');
+        const { copyFile, mkdir } = await import('node:fs/promises');
+        const { DatabaseSync } = await import('node:sqlite');
+        await mkdir(corruptDir, { recursive: true });
+        const copyPath = join(corruptDir, backup.filename);
+        await copyFile(backup.path, copyPath);
+        const database = new DatabaseSync(copyPath);
+        try {
+            const row = database.prepare('SELECT payload_json FROM workspace_snapshot WHERE singleton = 1').get();
+            const payload = JSON.parse(row.payload_json);
+            payload.contextPackExportEnablement = { history: [] };
+            database.prepare('UPDATE workspace_snapshot SET payload_json = ? WHERE singleton = 1')
+                .run(JSON.stringify(payload));
+        } finally {
+            database.close();
+        }
+        const result = await runCli(['--database-path', databasePath, '--backups-dir', corruptDir, '--json']);
+        expect(result.code).toBe(1);
+        const report = JSON.parse(result.stdout);
+        expect(report.sqlite[0].ok).toBe(false);
+        expect(report.sqlite[0].problems.join(' ')).toMatch(/restore must never enable 15C export/u);
+        expect(report.sqlite[0].contextPack.exportEnablementCarried).toBe(true);
+
+        // BLOCK regression: with --drill the drill must not pass.
+        // Validated-form opening strips the enablement key, so a
+        // drill judged on the validated payload would PASS beside
+        // the failed verification. The drill is refused, carries
+        // the raw evidence, and no PASS drill line is printed.
+        const drilled = await runCli(['--database-path', databasePath, '--backups-dir', corruptDir, '--drill', 'latest', '--json']);
+        expect(drilled.code).toBe(1);
+        const drilledReport = JSON.parse(drilled.stdout);
+        expect(drilledReport.ok).toBe(false);
+        expect(drilledReport.drills).toHaveLength(1);
+        expect(drilledReport.drills[0].ok).toBe(false);
+        expect(drilledReport.drills[0].problems.join(' ')).toMatch(/Drill refused/u);
+        expect(drilledReport.drills[0].contextPack.exportEnablementCarried).toBe(true);
+        const text = await runCli(['--database-path', databasePath, '--backups-dir', corruptDir, '--drill', 'latest']);
+        expect(text.code).toBe(1);
+        expect(text.stdout).not.toContain('PASS drill');
+        expect(text.stdout).toContain('FAIL drill sqlite');
+        expect(text.stdout).toContain('RESULT: FAILED');
+    }, 30000);
+
+    it('hashes the raw stored payload on both drill sides (stored exportedAt, not regenerated)', async () => {
+        const { databasePath, backup } = await makeSqliteBackup();
+        const rawRoot = await mkdtemp(join(tmpdir(), 'pfo-verify-rawhash-'));
+        temporaryDirectories.push(rawRoot);
+        const rawDir = join(rawRoot, 'backups');
+        const { copyFile, mkdir } = await import('node:fs/promises');
+        const { DatabaseSync } = await import('node:sqlite');
+        await mkdir(rawDir, { recursive: true });
+        const copyPath = join(rawDir, backup.filename);
+        await copyFile(backup.path, copyPath);
+        // An unusable stored exportedAt is regenerated by
+        // validated-form opening; the reported hash must still be
+        // the raw payload's, identical in verification, drill and
+        // re-backup, or the comparison is not like with like.
+        let rawPayload;
+        const database = new DatabaseSync(copyPath);
+        try {
+            const row = database.prepare('SELECT payload_json FROM workspace_snapshot WHERE singleton = 1').get();
+            rawPayload = JSON.parse(row.payload_json);
+            rawPayload.exportedAt = 'not-a-date';
+            database.prepare('UPDATE workspace_snapshot SET payload_json = ? WHERE singleton = 1')
+                .run(JSON.stringify(rawPayload));
+        } finally {
+            database.close();
+        }
+        const result = await runCli(['--database-path', databasePath, '--backups-dir', rawDir, '--drill', 'latest', '--json']);
+        expect(result.code).toBe(0);
+        const report = JSON.parse(result.stdout);
+        expect(report.sqlite[0].ok).toBe(true);
+        expect(report.sqlite[0].payloadSha256).toBe(payloadSha256(rawPayload));
+        expect(report.drills[0].ok).toBe(true);
+        expect(report.drills[0].payloadSha256).toBe(payloadSha256(rawPayload));
+        expect(report.drills[0].roundTrip.rebackupPayloadSha256).toBe(payloadSha256(rawPayload));
+        expect(report.drills[0].roundTrip.payloadHashMatches).toBe(true);
+        // No side-store bundle in this directory: distinguished
+        // from a failed bundle, and the run still passes.
+        expect(report.sideStores[0].status).toBe('no-bundle');
+        expect(report.sideStores[0].ok).toBe(false);
     }, 30000);
 
     it('refuses a drill target that does not exist', async () => {
