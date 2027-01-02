@@ -61,6 +61,10 @@
  *      basket renders drift with manual exclusion, an unmatched
  *      NPS record is named cannot-compute, a filled what-if runs
  *      and its saved run persists with owner assumptions.
+ *   2V. Coverage gap (WP30-12C) — blank needs lines cannot
+ *      compute naming the line, entered needs (explicit zeros)
+ *      produce the gap with formula beside it, excluded-policy
+ *      section present, no verdict, 320/375px containment.
  *   2B. Ledger seeding — the synthetic ledger is seeded from the
  *      family account ids step 2 created (the ledger account ids
  *      match the family account ids here only because the seed copies
@@ -190,7 +194,7 @@ const NAV_TARGETS = [
     '#investment-statement-reconciliation', '#ledger-reconciliation-findings-log',
     '#ledger-correction-proposals', '#ledger-import-templates', '#ledger-import', '#ledger-pending-review',
     '#ledger-reconciliation-history', '#ledger-finding-evidence', '#investment-corporate-actions', '#investment-portfolio-snapshot', '#account-connections',
-    '#account-linking', '#import-management', '#obligations-register', '#illiquid-assets', '#planning',
+    '#account-linking', '#import-management', '#obligations-register', '#coverage-gap', '#illiquid-assets', '#planning',
     '#portfolio-risk', '#monthly-report', '#reports', '#audit-backup', '#database-storage', '#settings',
 ];
 
@@ -1371,6 +1375,48 @@ tracker.step('2W. smallcase ppf nps wiring');
     assert.equal(savedRuns.length, 1, 'completed what-if run is saved');
     assert.match(savedRuns[0].result.assumptionLabel, /owner assumption/);
     assertNoPageErrors(pageErrors, 'smallcase ppf nps wiring');
+
+tracker.step('2V. coverage gap wiring');
+    // 2V. WP30-12C: blank needs lines are missing (not zero); the
+    // journey then enters its own needs with explicit zeros and
+    // checks the arithmetic gap and formula.
+    await page.goto(baseUrl + '#coverage-gap', { waitUntil: 'load' });
+    const coveragePanel = page.locator('#coverage-gap');
+    await coveragePanel.getByText('Coverage gap — owner-entered needs')
+        .waitFor({ timeout: 10000 });
+    assert.equal(await page.locator('.nav-item[href="#coverage-gap"]').getAttribute('aria-current'), 'page');
+    let coverageText = await coveragePanel.innerText();
+    assert.match(coverageText, /cannot compute/);
+    assert.match(coverageText, /Excluded policies/);
+    await coveragePanel.locator('input[name="incomeReplacementAnnual"]').fill('100000');
+    await coveragePanel.locator('input[name="incomeReplacementYears"]').fill('10');
+    await coveragePanel.locator('input[name="outstandingLiabilities"]').fill('0');
+    await coveragePanel.locator('input[name="goalEducationProvisions"]').fill('0');
+    await coveragePanel.locator('input[name="finalExpenses"]').fill('0');
+    await coveragePanel.getByRole('button', { name: 'Analyse coverage gap' }).click();
+    await coveragePanel.getByText(/Gap: ₹10,00,000\.00/).waitFor({ timeout: 10000 });
+    coverageText = await coveragePanel.innerText();
+    assert.match(coverageText, /Formula:/);
+    assert.equal(/adequately insured/i.test(coverageText), false,
+        'no adequacy verdict is rendered');
+    const savedCoverageInputs = await page.evaluate(() => JSON.parse(
+        globalThis.localStorage.getItem('pfo-os.coverage-gap-inputs.v1')));
+    assert.equal(savedCoverageInputs.needs.outstandingLiabilitiesPaise, 0,
+        'explicit zero needs line is saved as zero, distinct from blank');
+    for (const width of [375, 320]) {
+        await page.setViewportSize({ width, height: 800 });
+        assert.equal(await page.evaluate(() =>
+            globalThis.document.documentElement.scrollWidth
+                <= globalThis.document.documentElement.clientWidth + 1), true,
+            'no document horizontal overflow at ' + width + 'px on coverage gap');
+        assert.equal(await coveragePanel.evaluate((node) =>
+            node.scrollWidth <= node.clientWidth + 1), true,
+            'coverage gap panel does not overflow at ' + width + 'px');
+        assert.equal(await page.getByRole('button', { name: 'Menu', exact: true }).count(), 1,
+            'exactly one Menu toggle at ' + width + 'px');
+    }
+    await page.setViewportSize({ width: 1280, height: 720 });
+    assertNoPageErrors(pageErrors, 'coverage gap wiring');
 
     tracker.step('2B. ledger seeding');
     // 2B. Seed the ledger from the family account ids step 2 created,

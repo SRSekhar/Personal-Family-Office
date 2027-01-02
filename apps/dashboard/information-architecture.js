@@ -17,8 +17,9 @@
  * (`#goal-earmarking`, under Planning); WP30-05B-5 mounted
  * the scenario lab workspace as route 64 (`#scenario-lab`,
  * under Planning); WP30-05B-6 mounted the smallcase/PPF/NPS
- * workspace as route 65 (`#smallcase-ppf-nps`, under Wealth),
- * and
+ * workspace as route 65 (`#smallcase-ppf-nps`, under Wealth);
+ * WP30-12C wired the coverage-gap workspace as route 66
+ * (`#coverage-gap`, under Protection & reports), and
  * no destination is a dead end — each declares a default route
  * that is one of its own routes. `app.js` resolves the active
  * destination and breadcrumb through this registry; the tests pin
@@ -149,6 +150,7 @@ export const IA_DESTINATIONS = deepFreeze([
         defaultRoute: 'monthly-report',
         routes: routes([
             ['obligations-register', 'Insurance & obligations'],
+            ['coverage-gap', 'Coverage gap'],
             ['monthly-report', 'Monthly report'],
             ['reports', 'Reports'],
         ]),
