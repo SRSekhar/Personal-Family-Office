@@ -28,8 +28,11 @@
  * optional collection (validated by
  * {@link validateContextPackBridgeRecords}), never in a side store,
  * because side stores are excluded from the portable export. The
- * shell/backup wiring for that collection is the serialised 15-C
- * slice; until it lands the dashboard surface keeps export disabled.
+ * 15-C prep slice wired that collection into the portable backup
+ * (absent preserves, present strict-validated) and added the
+ * default-off enablement flag below; the shell mount and the owner
+ * enable-action surface are still the serialised shell slice, and
+ * merging the prep does not enable export.
  *
  * Fail-closed rules:
  * - Tier is the literal `L1`; any other tier is refused at
@@ -70,11 +73,13 @@ export const CONTEXT_PACK_SCHEMA_VERSION = 'context-pack-v1';
 export const CONTEXT_PACK_TIER = 'L1';
 export const CONTEXT_PACK_SHARE_LOG_SCHEMA_VERSION = 'context-pack-share-log-v1';
 export const CONTEXT_PACK_BRIDGE_RECORDS_SCHEMA_VERSION = 'context-pack-bridge-records-v1';
+export const CONTEXT_PACK_EXPORT_ENABLEMENT_SCHEMA_VERSION = 'context-pack-export-enablement-v1';
 export const CONTEXT_PACK_IMPORT_ORIGIN = 'owner-attested via chat import';
 export const MAX_CONTEXT_PACK_REPLY_BYTES = 64 * 1024;
 export const MAX_CONTEXT_PACK_IMPORT_ITEMS = 20;
 export const MAX_CONTEXT_PACK_SHARE_LOG_ENTRIES = 1000;
 export const MAX_CONTEXT_PACK_INBOX_RECORDS = 500;
+export const MAX_CONTEXT_PACK_ENABLEMENT_ACTIONS = 100;
 
 export type ContextPackTemplateId = 'monthly-review' | 'thesis-critique';
 export type ContextPackFieldKind =
@@ -339,6 +344,54 @@ export function emptyContextPackBridgeRecords(): ContextPackBridgeRecords {
         inbox: Object.freeze([]),
     });
 }
+
+/**
+ * Export enablement (WP30-15C prep): a default-off flag whose state
+ * is an append-only, hash-chained history of recorded owner actions,
+ * never a bare boolean a host can flip in code. Empty history =
+ * disabled. Enabling requires a recorded owner-attested action
+ * acknowledging tier L1; disabling (the kill switch / rollback) is
+ * always recordable and stops export immediately without touching
+ * the share log or import review. The enablement record is
+ * deliberately NOT part of the bridge records / portable backup: a
+ * backup file is not owner approval, so restoring one can never
+ * enable export. Whether this mechanism is the owner's chosen flag
+ * surface, and where the owner performs the enable action, remain
+ * open owner items (next-wave spec §9.4); until the shell wires an
+ * owner action surface, no shipped path records an enable action
+ * and export stays impossible.
+ */
+export type ContextPackExportEnablementActionKind = 'enable' | 'disable';
+
+export interface ContextPackExportEnablementAction {
+    readonly schemaVersion: typeof CONTEXT_PACK_EXPORT_ENABLEMENT_SCHEMA_VERSION;
+    readonly sequence: number;
+    readonly action: ContextPackExportEnablementActionKind;
+    readonly recordedAt: string;
+    /** Literal attestation recorded with the action; never verified. */
+    readonly attestation:
+        | 'owner-attested enable action — tier L1 acknowledged'
+        | 'owner-attested disable action — export kill switch';
+    readonly previousActionHash: string | null;
+    readonly actionHash: string;
+}
+
+export interface ContextPackExportEnablement {
+    readonly schemaVersion: typeof CONTEXT_PACK_EXPORT_ENABLEMENT_SCHEMA_VERSION;
+    readonly history: readonly ContextPackExportEnablementAction[];
+}
+
+export function emptyContextPackExportEnablement(): ContextPackExportEnablement {
+    return Object.freeze({
+        schemaVersion: CONTEXT_PACK_EXPORT_ENABLEMENT_SCHEMA_VERSION,
+        history: Object.freeze([]),
+    });
+}
+
+export const CONTEXT_PACK_EXPORT_DISABLED_MESSAGE =
+    'Context pack export is disabled: no recorded owner enable action is in force ' +
+    '(default-off flag, WP30-15C). Preview, redaction review and import review work ' +
+    'locally; no pack can leave while the flag is off.';
 
 // ---------------------------------------------------------------------------
 // SHA-256 (browser-safe; verified against node:crypto in tests)
@@ -1213,20 +1266,231 @@ function validateContextPackRedactionReport(
     });
 }
 
+// ---------------------------------------------------------------------------
+// Export enablement flag (default off; recorded owner action required)
+// ---------------------------------------------------------------------------
+
+function enablementActionHash(
+    action: Omit<ContextPackExportEnablementAction, 'actionHash'>,
+): string {
+    return contextPackSha256Hex(contextPackCanonicalJson(action));
+}
+
+/**
+ * Validate an enablement record whole: closed keys, contiguous
+ * sequence, hash chain, literal attestation per action kind, and
+ * non-decreasing recorded-at timestamps. Present-but-invalid is
+ * refused; callers that load it from storage must fail closed
+ * (export disabled), never repair or default it to enabled.
+ */
+export function validateContextPackExportEnablement(value: unknown): ContextPackExportEnablement {
+    if (!isRecord(value)) {
+        throw new RangeError('Context pack export enablement must be an object.');
+    }
+    rejectUnknownKeys(value, new Set(['schemaVersion', 'history']), 'Export enablement');
+    if (value['schemaVersion'] !== CONTEXT_PACK_EXPORT_ENABLEMENT_SCHEMA_VERSION) {
+        throw new RangeError('Context pack export enablement schema version is not recognised.');
+    }
+    if (
+        !Array.isArray(value['history']) ||
+        value['history'].length > MAX_CONTEXT_PACK_ENABLEMENT_ACTIONS
+    ) {
+        throw new RangeError(
+            'Context pack export enablement history must be an array within its cap.',
+        );
+    }
+    const history: ContextPackExportEnablementAction[] = [];
+    let previousActionHash: string | null = null;
+    let previousRecordedAt: string | null = null;
+    value['history'].forEach((raw, index) => {
+        if (!isRecord(raw)) {
+            throw new RangeError(`Enablement action ${String(index)} must be an object.`);
+        }
+        rejectUnknownKeys(
+            raw,
+            new Set([
+                'schemaVersion',
+                'sequence',
+                'action',
+                'recordedAt',
+                'attestation',
+                'previousActionHash',
+                'actionHash',
+            ]),
+            `Enablement action ${String(index)}`,
+        );
+        if (raw['schemaVersion'] !== CONTEXT_PACK_EXPORT_ENABLEMENT_SCHEMA_VERSION) {
+            throw new RangeError('Enablement action schema version is not recognised.');
+        }
+        if (raw['action'] !== 'enable' && raw['action'] !== 'disable') {
+            throw new RangeError('Enablement action must be "enable" or "disable".');
+        }
+        const expectedAttestation =
+            raw['action'] === 'enable'
+                ? 'owner-attested enable action — tier L1 acknowledged'
+                : 'owner-attested disable action — export kill switch';
+        if (raw['attestation'] !== expectedAttestation) {
+            throw new RangeError('Enablement action attestation was altered.');
+        }
+        if (raw['sequence'] !== index + 1) {
+            throw new RangeError(
+                'Enablement history sequence is not contiguous; it may be tampered.',
+            );
+        }
+        if (raw['previousActionHash'] !== previousActionHash) {
+            throw new RangeError('Enablement history hash chain is broken; it may be tampered.');
+        }
+        const recordedAt = requireTimestamp(raw['recordedAt'], 'Enablement recordedAt');
+        if (previousRecordedAt !== null && recordedAt < previousRecordedAt) {
+            throw new RangeError('Enablement history timestamps go backwards; it may be tampered.');
+        }
+        const actionWithoutHash: Omit<ContextPackExportEnablementAction, 'actionHash'> = {
+            schemaVersion: CONTEXT_PACK_EXPORT_ENABLEMENT_SCHEMA_VERSION,
+            sequence: index + 1,
+            action: raw['action'],
+            recordedAt,
+            attestation: expectedAttestation,
+            previousActionHash,
+        };
+        const actionHash = requireHash(raw['actionHash'], 'Enablement actionHash');
+        if (enablementActionHash(actionWithoutHash) !== actionHash) {
+            throw new RangeError('Enablement action hash does not match; it may be tampered.');
+        }
+        history.push(Object.freeze({ ...actionWithoutHash, actionHash }));
+        previousActionHash = actionHash;
+        previousRecordedAt = recordedAt;
+    });
+    return Object.freeze({
+        schemaVersion: CONTEXT_PACK_EXPORT_ENABLEMENT_SCHEMA_VERSION,
+        history: Object.freeze(history),
+    });
+}
+
+/** True only when the latest recorded owner action is an enable. */
+export function isContextPackExportEnabled(value: unknown): boolean {
+    try {
+        const enablement = validateContextPackExportEnablement(value);
+        return enablement.history.at(-1)?.action === 'enable';
+    } catch {
+        return false;
+    }
+}
+
+/**
+ * Record an owner enable/disable action, returning the new
+ * append-only enablement history. Enable is the consequential
+ * direction: it requires explicit owner attestation and tier-L1
+ * acknowledgement in the same call, so no code default, config
+ * flip or restored backup can enable export silently. Disable is
+ * the kill switch / rollback and is always recordable.
+ */
+export function recordContextPackExportEnablementAction(
+    enablement: ContextPackExportEnablement,
+    input: {
+        readonly action: ContextPackExportEnablementActionKind;
+        readonly recordedAt: string;
+        readonly attestedByOwner?: boolean;
+        readonly acknowledgedTier?: string;
+    },
+): ContextPackExportEnablement {
+    const existing = validateContextPackExportEnablement(enablement);
+    if (!isRecord(input)) {
+        throw new RangeError('Enablement action input must be an object.');
+    }
+    rejectUnknownKeys(
+        input,
+        new Set(['action', 'recordedAt', 'attestedByOwner', 'acknowledgedTier']),
+        'Enablement action input',
+    );
+    const requestedAction: unknown = input.action;
+    if (requestedAction !== 'enable' && requestedAction !== 'disable') {
+        throw new RangeError('Enablement action must be "enable" or "disable".');
+    }
+    if (input.action === 'enable') {
+        if (input.attestedByOwner !== true) {
+            throw new RangeError(
+                'Enabling context pack export requires a recorded owner-attested action; ' +
+                    'a code or config default cannot enable it.',
+            );
+        }
+        if (input.acknowledgedTier !== CONTEXT_PACK_TIER) {
+            throw new RangeError(
+                'Enabling context pack export requires acknowledging tier L1 (the ruled maximum).',
+            );
+        }
+    }
+    // Reserve the last history slot for the kill switch: an enable
+    // that filled the history would make disabling unrecordable and
+    // leave export stuck on.
+    if (
+        existing.history.length >= MAX_CONTEXT_PACK_ENABLEMENT_ACTIONS ||
+        (input.action === 'enable' &&
+            existing.history.length >= MAX_CONTEXT_PACK_ENABLEMENT_ACTIONS - 1)
+    ) {
+        throw new RangeError(
+            'Enablement history is at its cap; refusing to record without an audit trail.',
+        );
+    }
+    const recordedAt = requireTimestamp(input.recordedAt, 'Enablement recordedAt');
+    const previous = existing.history.at(-1);
+    if (previous !== undefined && recordedAt < previous.recordedAt) {
+        throw new RangeError(
+            'Enablement recordedAt must not precede the previous recorded action.',
+        );
+    }
+    const actionWithoutHash: Omit<ContextPackExportEnablementAction, 'actionHash'> = {
+        schemaVersion: CONTEXT_PACK_EXPORT_ENABLEMENT_SCHEMA_VERSION,
+        sequence: existing.history.length + 1,
+        action: input.action,
+        recordedAt,
+        attestation:
+            input.action === 'enable'
+                ? 'owner-attested enable action — tier L1 acknowledged'
+                : 'owner-attested disable action — export kill switch',
+        previousActionHash: previous?.actionHash ?? null,
+    };
+    return validateContextPackExportEnablement({
+        schemaVersion: CONTEXT_PACK_EXPORT_ENABLEMENT_SCHEMA_VERSION,
+        history: [
+            ...existing.history,
+            Object.freeze({
+                ...actionWithoutHash,
+                actionHash: enablementActionHash(actionWithoutHash),
+            }),
+        ],
+    });
+}
+
+/** Throw unless a recorded owner enable action is currently in force. */
+export function assertContextPackExportEnabled(value: unknown): ContextPackExportEnablement {
+    const enablement = validateContextPackExportEnablement(value);
+    if (enablement.history.at(-1)?.action !== 'enable') {
+        throw new RangeError(CONTEXT_PACK_EXPORT_DISABLED_MESSAGE);
+    }
+    return enablement;
+}
+
 /**
  * Record a deliberate per-pack export. Returns the exact previewed
  * bytes for the owner to carry, plus the new append-only share log.
- * This function transmits nothing.
+ * This function transmits nothing. Export is impossible while the
+ * default-off enablement flag is off: `enablement` must carry a
+ * recorded owner enable action as its latest history entry.
  */
 export function exportContextPackPreview(
     preview: ContextPackPreview,
     consent: ContextPackExportConsent,
     shareLog: readonly ContextPackShareLogEntry[],
+    enablement: ContextPackExportEnablement,
 ): {
     readonly exportText: string;
     readonly entry: ContextPackShareLogEntry;
     readonly shareLog: readonly ContextPackShareLogEntry[];
 } {
+    // Flag first: while export is disabled (the default), no pack
+    // bytes are produced and no share-log entry is appended, however
+    // valid the preview and per-pack consent are.
+    assertContextPackExportEnabled(enablement);
     if (!isRecord(preview)) {
         throw new RangeError('Export preview must be an object; re-preview before export.');
     }
@@ -1808,10 +2072,11 @@ function validateInboxRecord(raw: unknown, index: number): ContextPackInboxRecor
 }
 
 /**
- * Validate the workspace optional collection that will carry bridge
- * records in the portable backup once the 15-C shell wiring lands.
+ * Validate the workspace optional collection that carries bridge
+ * records (`contextPackBridgeRecords`) in the portable backup.
  * Absent collection = no records (callers preserve existing state);
- * present-but-invalid is refused whole.
+ * present-but-invalid is refused whole. The enablement flag is not
+ * part of this collection, so a restore can never enable export.
  */
 export function validateContextPackBridgeRecords(value: unknown): ContextPackBridgeRecords {
     if (!isRecord(value)) {

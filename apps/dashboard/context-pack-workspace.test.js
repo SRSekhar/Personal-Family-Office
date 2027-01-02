@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
     CONTEXT_PACK_BRIDGE_STORAGE_NAMESPACE,
+    CONTEXT_PACK_ENABLEMENT_STORAGE_NAMESPACE,
     CONTEXT_PACK_EXPORT_DISABLED_REASON,
     createContextPackWorkspaceController,
 } from './context-pack-workspace.js';
@@ -38,6 +39,21 @@ function previewed(overrides = {}) {
     return subject;
 }
 
+function enableExport(subject) {
+    expect(
+        subject.recordEnablementAction('enable', {
+            attestedByOwner: true,
+            acknowledgedTier: 'L1',
+        }),
+    ).toBe(true);
+    expect(subject.isExportEnabled()).toBe(true);
+    return subject;
+}
+
+function previewedEnabled(overrides = {}) {
+    return enableExport(previewed(overrides));
+}
+
 describe('context-pack workspace controller', () => {
     it('previews the literal L1 payload with a redaction report', () => {
         const subject = previewed();
@@ -48,17 +64,20 @@ describe('context-pack workspace controller', () => {
         expect(subject.canExport()).toBe(false);
     });
 
-    it('export is disabled by default pending shell/backup wiring (15-C)', () => {
+    it('export is disabled by default: no recorded owner enable action, export throws', () => {
         const subject = previewed();
         subject.setConsentChecked(true);
+        expect(subject.isExportEnabled()).toBe(false);
         expect(subject.canExport()).toBe(false);
         expect(subject.exportPack()).toBeNull();
         expect(subject.state.error).toBe(CONTEXT_PACK_EXPORT_DISABLED_REASON);
         expect(subject.state.records.shareLog).toEqual([]);
+        // A boolean flag is refused outright, not honoured.
+        expect(() => controller({ exportEnabled: true })).toThrow(/not an option/u);
     });
 
     it('per-pack consent: input changes invalidate preview and consent', () => {
-        const subject = previewed({ exportEnabled: true, download: () => {} });
+        const subject = previewedEnabled({ download: () => {} });
         subject.setConsentChecked(true);
         expect(subject.canExport()).toBe(true);
         subject.setPurpose('Monthly review changed');
@@ -70,9 +89,8 @@ describe('context-pack workspace controller', () => {
     it('exports exact preview bytes once consented and persists the share log', () => {
         const storage = memoryStorage();
         const downloads = [];
-        const subject = previewed({
+        const subject = previewedEnabled({
             storage,
-            exportEnabled: true,
             download: (text, filename) => downloads.push({ text, filename }),
         });
         const previewText = subject.state.preview.previewText;
@@ -199,9 +217,8 @@ describe('context-pack workspace review fixes', () => {
     it('persist failure on export leaves no phantom share-log entry and downloads nothing', () => {
         const storage = flakyStorage();
         const downloads = [];
-        const subject = previewed({
+        const subject = previewedEnabled({
             storage,
-            exportEnabled: true,
             download: (text) => downloads.push(text),
         });
         subject.setConsentChecked(true);
@@ -219,9 +236,8 @@ describe('context-pack workspace review fixes', () => {
 
     it('download failure after persist is disclosed as a recorded share-log entry', () => {
         const storage = memoryStorage();
-        const subject = previewed({
+        const subject = previewedEnabled({
             storage,
-            exportEnabled: true,
             download: () => {
                 throw new Error('download blocked');
             },
@@ -273,8 +289,7 @@ describe('context-pack workspace review fixes', () => {
 
     it('destination label carrying an exact input value is refused at export', () => {
         const downloads = [];
-        const subject = previewed({
-            exportEnabled: true,
+        const subject = previewedEnabled({
             download: (text) => downloads.push(text),
         });
         // 4321 is the exact equity-allocation input behind the band;
@@ -286,5 +301,113 @@ describe('context-pack workspace review fixes', () => {
         expect(subject.state.error).toMatch(/never-leaves scan/u);
         expect(subject.state.records.shareLog).toEqual([]);
         expect(downloads).toEqual([]);
+    });
+});
+
+describe('export enablement flag mechanics (WP30-15C prep)', () => {
+    it('enable requires owner attestation + L1 acknowledgement and persists separately', () => {
+        const storage = memoryStorage();
+        const subject = previewed({ storage });
+        expect(subject.recordEnablementAction('enable')).toBe(false);
+        expect(subject.state.error).toMatch(/owner-attested/u);
+        expect(
+            subject.recordEnablementAction('enable', {
+                attestedByOwner: true,
+                acknowledgedTier: 'L2',
+            }),
+        ).toBe(false);
+        expect(subject.isExportEnabled()).toBe(false);
+        enableExport(subject);
+        // Enablement persists under its own namespace, never inside
+        // the bridge records that ride the portable backup.
+        const persistedEnablement = JSON.parse(
+            storage.map.get(CONTEXT_PACK_ENABLEMENT_STORAGE_NAMESPACE),
+        );
+        expect(persistedEnablement.history).toHaveLength(1);
+        expect(persistedEnablement.history[0].action).toBe('enable');
+        expect(storage.map.has(CONTEXT_PACK_BRIDGE_STORAGE_NAMESPACE)).toBe(false);
+        // A fresh controller reloads the recorded action.
+        expect(controller({ storage }).isExportEnabled()).toBe(true);
+    });
+
+    it('kill switch stops export immediately, retains share log, import review unaffected', () => {
+        const storage = memoryStorage();
+        const downloads = [];
+        const subject = previewedEnabled({
+            storage,
+            download: (text) => downloads.push(text),
+        });
+        subject.setConsentChecked(true);
+        expect(subject.exportPack()).not.toBeNull();
+        expect(subject.state.records.shareLog).toHaveLength(1);
+
+        expect(subject.recordEnablementAction('disable')).toBe(true);
+        expect(subject.isExportEnabled()).toBe(false);
+        subject.setConsentChecked(true);
+        expect(subject.canExport()).toBe(false);
+        expect(subject.exportPack()).toBeNull();
+        expect(subject.state.error).toBe(CONTEXT_PACK_EXPORT_DISABLED_REASON);
+        expect(downloads).toHaveLength(1);
+        // Rollback = flag off only: log retained append-only.
+        expect(subject.state.records.shareLog).toHaveLength(1);
+        const persisted = JSON.parse(storage.map.get(CONTEXT_PACK_BRIDGE_STORAGE_NAMESPACE));
+        expect(persisted.shareLog).toHaveLength(1);
+        expect(persisted).not.toHaveProperty('enablement');
+
+        // Import review of an already-shared pack still works.
+        const packHash = subject.state.preview.pack.packHash;
+        const validation = subject.importReply(
+            JSON.stringify({
+                schemaVersion: 'context-pack-reply-v1',
+                packHash,
+                tier: 'L1',
+                items: [
+                    {
+                        kind: 'note',
+                        title: 'Allocation review',
+                        body: 'Equity allocation is over 40% to 60%; check the plan.',
+                        citedFields: ['equityAllocationBand'],
+                    },
+                ],
+            }),
+        );
+        expect(validation.status).toBe('review');
+        expect(subject.decide(subject.state.records.inbox[0].id, 'accepted')).toBe(true);
+        expect(subject.state.records.inbox[0].origin).toBe('owner-attested via chat import');
+    });
+
+    it('corrupt or fabricated enablement storage fails closed to disabled', () => {
+        for (const raw of [
+            '{"schemaVersion":"nope"}',
+            JSON.stringify({ enabled: true }),
+            'true',
+            'not json',
+        ]) {
+            const storage = memoryStorage({
+                [CONTEXT_PACK_ENABLEMENT_STORAGE_NAMESPACE]: raw,
+            });
+            const subject = previewed({ storage });
+            expect(subject.isExportEnabled()).toBe(false);
+            expect(subject.state.enablementError).toMatch(/stays disabled/u);
+            subject.setConsentChecked(true);
+            expect(subject.exportPack()).toBeNull();
+            expect(subject.state.error).toMatch(/stays disabled/u);
+            expect(subject.state.records.shareLog).toEqual([]);
+            // A corrupt record cannot be laundered into a clean
+            // enable by overwriting it.
+            expect(
+                subject.recordEnablementAction('enable', {
+                    attestedByOwner: true,
+                    acknowledgedTier: 'L1',
+                }),
+            ).toBe(false);
+            expect(subject.isExportEnabled()).toBe(false);
+            // Stored bytes left untouched.
+            expect(storage.map.get(CONTEXT_PACK_ENABLEMENT_STORAGE_NAMESPACE)).toBe(raw);
+        }
+        // A fabricated supplied record likewise cannot enable.
+        const supplied = previewed({ enablement: { enabled: true } });
+        expect(supplied.isExportEnabled()).toBe(false);
+        expect(supplied.state.enablementError).toMatch(/stays disabled/u);
     });
 });

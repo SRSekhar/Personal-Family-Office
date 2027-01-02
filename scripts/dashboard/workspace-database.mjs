@@ -210,6 +210,15 @@ export function validateWorkspacePayload(payload, options = {}) {
             ...(validated.smallcasePpfNpsRecords === undefined
                 ? {}
                 : { smallcasePpfNpsRecords: validated.smallcasePpfNpsRecords }),
+            // Optional v16 collection (WP30-15C prep): context-pack
+            // share log + import inbox; absence preserved, presence
+            // was strict-validated (hash-chained log) by
+            // validateBackupPayload, so it must be stored, not
+            // silently dropped on save/restore. The export
+            // enablement flag is never stored here.
+            ...(validated.contextPackBridgeRecords === undefined
+                ? {}
+                : { contextPackBridgeRecords: validated.contextPackBridgeRecords }),
             // Optional v16 collection (WP30-12-B): owner-entered
             // coverage-gap inputs; absence preserved, presence was
             // strict-validated by validateBackupPayload, so it must
@@ -950,7 +959,7 @@ export const WORKSPACE_OPTIONAL_COLLECTION_KEYS = ['investmentLedgerImportSessio
     'insurancePolicies', 'estateNominations', 'familyObligations', 'illiquidAssets',
     'instrumentClassifications', 'consolidatedFamilyWealthRecords', 'aiResearchRecords',
     'aiProviderSelection', 'marketIntelligenceRecords', 'fireSimulationRecords', 'restoreDrillRecord',
-    'smallcasePpfNpsRecords', 'coverageGapInputs', 'excludedCollections'];
+    'smallcasePpfNpsRecords', 'coverageGapInputs', 'contextPackBridgeRecords', 'excludedCollections'];
 
 /** Per-collection record counts; null when a collection is absent. */
 export function workspaceCollectionCounts(payload) {
@@ -986,6 +995,13 @@ export function workspaceCollectionCounts(payload) {
                                         ? value.baskets.length
                                             + (value.accountRecords?.length ?? 0)
                                             + (value.savedWhatIfRuns?.length ?? 0)
+                                        // contextPackBridgeRecords is one
+                                        // collection document holding the
+                                        // share log and the inbox; count
+                                        // both.
+                                        : Array.isArray(value?.shareLog)
+                                            ? value.shareLog.length
+                                                + (value.inbox?.length ?? 0)
                                         // coverageGapInputs is one
                                         // owner-inputs document,
                                         // counted as 1 when present.
@@ -1727,6 +1743,9 @@ export class WorkspaceDatabase {
                         : { smallcasePpfNpsRecords: workspaceCollectionCounts(payload).smallcasePpfNpsRecords }),
                     // Optional, absent-preserved: only counted when
                     // present, so the tripwire is unchanged otherwise.
+                    ...(payload.contextPackBridgeRecords === undefined
+                        ? {}
+                        : { contextPackBridgeRecords: workspaceCollectionCounts(payload).contextPackBridgeRecords }),
                     ...(payload.coverageGapInputs === undefined
                         ? {}
                         : { coverageGapInputs: workspaceCollectionCounts(payload).coverageGapInputs })

@@ -7,10 +7,15 @@ import {
     createContextPackPreview,
     decideContextPackInboxRecord,
     emptyContextPackBridgeRecords,
+    emptyContextPackExportEnablement,
     exportContextPackPreview,
+    isContextPackExportEnabled,
+    MAX_CONTEXT_PACK_ENABLEMENT_ACTIONS,
+    recordContextPackExportEnablementAction,
     recordContextPackImport,
     validateContextPack,
     validateContextPackBridgeRecords,
+    validateContextPackExportEnablement,
     validateContextPackReply,
     validateContextPackShareLog,
     type ContextPackGenerationInput,
@@ -47,6 +52,13 @@ const EXACT_VALUE_TERMS = [
     '5',
     '4',
 ];
+
+const ENABLED = recordContextPackExportEnablementAction(emptyContextPackExportEnablement(), {
+    action: 'enable',
+    recordedAt: '2027-01-01T09:00:00.000Z',
+    attestedByOwner: true,
+    acknowledgedTier: 'L1',
+});
 
 function replyFor(packHash: string, items: unknown, extra: Record<string, unknown> = {}): string {
     return JSON.stringify({
@@ -217,6 +229,7 @@ describe('export consent and share log', () => {
                 exactValueTerms: EXACT_VALUE_TERMS,
             },
             [],
+            ENABLED,
         );
         expect(first.exportText).toBe(preview.previewText);
         expect(first.entry.sequence).toBe(1);
@@ -236,6 +249,7 @@ describe('export consent and share log', () => {
                 exactValueTerms: EXACT_VALUE_TERMS,
             },
             first.shareLog,
+            ENABLED,
         );
         expect(second.entry.sequence).toBe(2);
         expect(second.entry.previousEntryHash).toBe(first.entry.entryHash);
@@ -268,6 +282,7 @@ describe('export consent and share log', () => {
                     exactValueTerms: EXACT_VALUE_TERMS,
                 },
                 [],
+                ENABLED,
             ),
         ).toThrow(/re-preview and re-consent/u);
     });
@@ -473,6 +488,7 @@ describe('inbox records and acceptance scope', () => {
                 exactValueTerms: EXACT_VALUE_TERMS,
             },
             [],
+            ENABLED,
         );
         const records = {
             schemaVersion: 'context-pack-bridge-records-v1',
@@ -599,16 +615,27 @@ describe('review fixes: fail-closed recording, destination scan, redaction bindi
                 preview,
                 { ...consent, destinationLabel: `Chat ${String(DISTINCTIVE_EQUITY_BP)}` },
                 [],
+                ENABLED,
             ),
         ).toThrow(/never-leaves scan/u);
         expect(() =>
-            exportContextPackPreview(preview, { ...consent, exactValueTerms: [] }, []),
+            exportContextPackPreview(preview, { ...consent, exactValueTerms: [] }, [], ENABLED),
         ).toThrow(/exactValueTerms must list/u);
         expect(() =>
-            exportContextPackPreview(preview, { ...consent, sensitiveTerms: [42] as never }, []),
+            exportContextPackPreview(
+                preview,
+                { ...consent, sensitiveTerms: [42] as never },
+                [],
+                ENABLED,
+            ),
         ).toThrow(/sensitiveTerms must be an array of strings/u);
         expect(() =>
-            exportContextPackPreview(preview, { ...consent, exactValueTerms: '4321' as never }, []),
+            exportContextPackPreview(
+                preview,
+                { ...consent, exactValueTerms: '4321' as never },
+                [],
+                ENABLED,
+            ),
         ).toThrow(/exactValueTerms must be an array of strings/u);
     });
 
@@ -631,14 +658,14 @@ describe('review fixes: fail-closed recording, destination scan, redaction bindi
         ];
         for (const redactionReport of tamperedReports) {
             expect(() =>
-                exportContextPackPreview(previewWithReport(redactionReport), consent, []),
+                exportContextPackPreview(previewWithReport(redactionReport), consent, [], ENABLED),
             ).toThrow(/not bound to the previewed pack/u);
         }
         function previewWithReport(redactionReport: unknown): typeof preview {
             return { ...preview, redactionReport } as typeof preview;
         }
         // The genuine report still exports.
-        expect(exportContextPackPreview(preview, consent, []).entry.sequence).toBe(1);
+        expect(exportContextPackPreview(preview, consent, [], ENABLED).entry.sequence).toBe(1);
     });
 
     it('repeated strings in an array are not duplicate JSON keys', () => {
@@ -656,5 +683,183 @@ describe('review fixes: fail-closed recording, destination scan, redaction bindi
                 ' ',
             ),
         ).toMatch(/duplicate keys/u);
+    });
+});
+
+describe('export enablement flag (WP30-15C prep, gate item 6)', () => {
+    const preview = createContextPackPreview(monthlyInput());
+    const consent = {
+        packHash: preview.pack.packHash,
+        acknowledgedTier: 'L1' as const,
+        destinationLabel: 'Owner chat subscription',
+        exportedAt: '2027-01-01T11:00:00.000Z',
+        exactValueTerms: EXACT_VALUE_TERMS,
+    };
+
+    it('is disabled by default and export throws while the flag is off', () => {
+        const disabled = emptyContextPackExportEnablement();
+        expect(isContextPackExportEnabled(disabled)).toBe(false);
+        expect(() => exportContextPackPreview(preview, consent, [], disabled)).toThrow(
+            /export is disabled: no recorded owner enable action/u,
+        );
+        // A boolean, a missing record, or a fabricated record is not a flag.
+        for (const bogus of [true, undefined, null, { enabled: true }, 'enabled']) {
+            expect(isContextPackExportEnabled(bogus)).toBe(false);
+            expect(() => exportContextPackPreview(preview, consent, [], bogus as never)).toThrow();
+        }
+    });
+
+    it('enabling requires a recorded owner-attested action acknowledging L1', () => {
+        const disabled = emptyContextPackExportEnablement();
+        expect(() =>
+            recordContextPackExportEnablementAction(disabled, {
+                action: 'enable',
+                recordedAt: '2027-01-01T09:00:00.000Z',
+            }),
+        ).toThrow(/recorded owner-attested action/u);
+        expect(() =>
+            recordContextPackExportEnablementAction(disabled, {
+                action: 'enable',
+                recordedAt: '2027-01-01T09:00:00.000Z',
+                attestedByOwner: true,
+                acknowledgedTier: 'L2',
+            }),
+        ).toThrow(/acknowledging tier L1/u);
+        expect(isContextPackExportEnabled(ENABLED)).toBe(true);
+        expect(validateContextPackExportEnablement(JSON.parse(JSON.stringify(ENABLED)))).toEqual(
+            ENABLED,
+        );
+        expect(exportContextPackPreview(preview, consent, [], ENABLED).exportText).toBe(
+            preview.previewText,
+        );
+    });
+
+    it('kill switch / rollback stops export immediately and retains the share log', () => {
+        const exported = exportContextPackPreview(preview, consent, [], ENABLED);
+        const disabled = recordContextPackExportEnablementAction(ENABLED, {
+            action: 'disable',
+            recordedAt: '2027-01-01T12:00:00.000Z',
+        });
+        expect(isContextPackExportEnabled(disabled)).toBe(false);
+        expect(() =>
+            exportContextPackPreview(preview, consent, exported.shareLog, disabled),
+        ).toThrow(/export is disabled/u);
+        // Rollback is flag-off only: the append-only log is untouched
+        // and import review of already-shared packs still works.
+        expect(validateContextPackShareLog(exported.shareLog)).toEqual(exported.shareLog);
+        const validation = validateContextPackReply(
+            replyFor(preview.pack.packHash, [
+                {
+                    kind: 'note',
+                    title: 'Allocation review',
+                    body: 'Equity allocation is over 40% to 60%; check the plan.',
+                    citedFields: ['equityAllocationBand'],
+                },
+            ]),
+            { pack: preview.pack },
+        );
+        expect(validation.status).toBe('review');
+        // Re-enabling is a new recorded action, not an edit of history.
+        const reenabled = recordContextPackExportEnablementAction(disabled, {
+            action: 'enable',
+            recordedAt: '2027-01-01T13:00:00.000Z',
+            attestedByOwner: true,
+            acknowledgedTier: 'L1',
+        });
+        expect(reenabled.history.map((entry) => entry.action)).toEqual([
+            'enable',
+            'disable',
+            'enable',
+        ]);
+        expect(isContextPackExportEnabled(reenabled)).toBe(true);
+    });
+
+    it('tampered enablement history fails validation and never enables', () => {
+        const tampered = JSON.parse(JSON.stringify(ENABLED)) as {
+            history: Array<Record<string, unknown>>;
+        };
+        tampered.history[0] = { ...tampered.history[0], recordedAt: '2027-01-01T08:00:00.000Z' };
+        expect(() => validateContextPackExportEnablement(tampered)).toThrow(/may be tampered/u);
+        expect(isContextPackExportEnabled(tampered)).toBe(false);
+        const relabelled = JSON.parse(JSON.stringify(ENABLED)) as {
+            history: Array<Record<string, unknown>>;
+        };
+        relabelled.history[0] = {
+            ...relabelled.history[0],
+            attestation: 'enabled by config default',
+        };
+        expect(() => validateContextPackExportEnablement(relabelled)).toThrow(/attestation/u);
+        expect(() =>
+            recordContextPackExportEnablementAction(ENABLED, {
+                action: 'disable',
+                recordedAt: '2027-01-01T08:00:00.000Z',
+            }),
+        ).toThrow(/must not precede/u);
+    });
+
+    it('history cap reserves the last slot for the kill switch', () => {
+        let enablement = emptyContextPackExportEnablement();
+        for (let i = 0; i < MAX_CONTEXT_PACK_ENABLEMENT_ACTIONS - 1; i += 1) {
+            enablement = recordContextPackExportEnablementAction(enablement, {
+                action: i % 2 === 0 ? 'enable' : 'disable',
+                recordedAt: '2027-01-01T09:00:00.000Z',
+                attestedByOwner: true,
+                acknowledgedTier: 'L1',
+            });
+        }
+        expect(enablement.history).toHaveLength(MAX_CONTEXT_PACK_ENABLEMENT_ACTIONS - 1);
+        expect(() =>
+            recordContextPackExportEnablementAction(enablement, {
+                action: 'enable',
+                recordedAt: '2027-01-01T09:00:00.000Z',
+                attestedByOwner: true,
+                acknowledgedTier: 'L1',
+            }),
+        ).toThrow(/at its cap/u);
+        const disabled = recordContextPackExportEnablementAction(enablement, {
+            action: 'disable',
+            recordedAt: '2027-01-01T09:00:00.000Z',
+        });
+        expect(disabled.history).toHaveLength(MAX_CONTEXT_PACK_ENABLEMENT_ACTIONS);
+        expect(isContextPackExportEnabled(disabled)).toBe(false);
+    });
+
+    it('combined L1 fields cannot pin an exact holding by trivial arithmetic', () => {
+        // Gate fixture: banded total + banded allocation ratios. The
+        // emitted bands are ranges whose intersection still spans a
+        // wide interval, and no exact figure appears in the bytes.
+        const combined = createContextPackPreview(
+            monthlyInput({
+                fields: {
+                    netWorthBand: { value: DISTINCTIVE_NET_WORTH_PAISE, origin: 'derived' },
+                    equityAllocationBand: { value: DISTINCTIVE_EQUITY_BP, origin: 'verified' },
+                    debtAllocationBand: { value: 2345, origin: 'verified' },
+                    cashAllocationBand: { value: 1234, origin: 'verified' },
+                    liquidShareBand: { value: 3456, origin: 'derived' },
+                },
+            }),
+        );
+        const bands = Object.fromEntries(
+            combined.pack.fields.map((entry) => [entry.id, entry.band]),
+        );
+        expect(bands).toEqual({
+            netWorthBand: '₹1 crore to under ₹2 crore',
+            liquidShareBand: 'over 25% to 40%',
+            equityAllocationBand: 'over 40% to 60%',
+            debtAllocationBand: 'over 10% to 25%',
+            cashAllocationBand: 'over 10% to 25%',
+        });
+        for (const exact of [
+            String(DISTINCTIVE_NET_WORTH_PAISE),
+            String(DISTINCTIVE_EQUITY_BP),
+            '2345',
+            '3456',
+        ]) {
+            expect(combined.previewText).not.toContain(exact);
+        }
+        // Every field is a range label, never a point value.
+        for (const entry of combined.pack.fields) {
+            expect(entry.band).toMatch(/to|under|over/u);
+        }
     });
 });
