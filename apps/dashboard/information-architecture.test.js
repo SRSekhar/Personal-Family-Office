@@ -13,13 +13,47 @@ import {
     validateInformationArchitecture,
 } from './information-architecture.js';
 
-/** The shell's actual primary-nav routes, read from index.html. */
-function shellNavRoutes() {
+function shellNavHtml() {
     const here = dirname(fileURLToPath(import.meta.url));
     const html = readFileSync(join(here, 'index.html'), 'utf8');
     const nav = html.match(/<nav id="primary-navigation"[\s\S]*?<\/nav>/)?.[0];
     if (!nav) throw new Error('primary navigation not found in index.html');
-    return [...nav.matchAll(/class="nav-item[^"]*" href="#([^"]+)"/g)].map((match) => match[1]);
+    return nav;
+}
+
+/**
+ * The shell's actual primary-nav routes, read from index.html.
+ * Attributes are parsed order-independently (WP30-05B-1): markup
+ * may put href before class without breaking the drift test.
+ */
+function navRoutesIn(fragment) {
+    const routes = [];
+    for (const [, attributes] of fragment.matchAll(/<a\s+([^>]*)>/g)) {
+        const className = attributes.match(/\bclass="([^"]*)"/)?.[1] ?? '';
+        if (!className.split(/\s+/).includes('nav-item')) continue;
+        const href = attributes.match(/\bhref="#([^"]+)"/)?.[1];
+        if (href) routes.push(href);
+    }
+    return routes;
+}
+
+function shellNavRoutes() {
+    return navRoutesIn(shellNavHtml());
+}
+
+/** Destination groups in shell order: id, heading label, routes. */
+function shellNavGroups() {
+    const nav = shellNavHtml();
+    const groups = [];
+    const groupPattern =
+        /<div class="nav-destination" data-ia-destination="([^"]+)"[^>]*>([\s\S]*?)\n {16}<\/div>/g;
+    for (const [, id, body] of nav.matchAll(groupPattern)) {
+        const label = body
+            .match(/<span class="nav-group"[^>]*>([^<]+)<\/span>/)?.[1]
+            .replaceAll('&amp;', '&');
+        groups.push({ id, label, routes: navRoutesIn(body) });
+    }
+    return groups;
 }
 
 describe('WP30-05 information architecture', () => {
@@ -46,18 +80,37 @@ describe('WP30-05 information architecture', () => {
 
     it('absorbs every route the shell exposes, exactly once', () => {
         const navRoutes = shellNavRoutes();
-        // 61 nav items, 60 unique routes: #import-management is listed
-        // twice in the shell today ("Choose an import" / "Import
-        // management"); the IA gives it one home and the shell drops
-        // the repeat when it adopts this registry.
-        expect(navRoutes).toHaveLength(61);
+        // Accounting (WP30-05B-1): the shell listed 61 nav items
+        // over 60 unique routes, #import-management twice ("Choose
+        // an import" / "Import management"). Adopting the IA
+        // dropped the repeat, so the regrouped nav is 60 items /
+        // 60 unique routes, hashes unchanged.
+        expect(navRoutes).toHaveLength(60);
         expect(new Set(navRoutes).size).toBe(60);
-        expect(findDuplicateNavRoutes(navRoutes)).toEqual(['import-management']);
+        expect(findDuplicateNavRoutes(navRoutes)).toEqual([]);
+        expect(navRoutes.filter((route) => route === 'import-management')).toHaveLength(1);
 
         expect(allIaRoutes()).toHaveLength(60);
         expect(new Set(allIaRoutes()).size).toBe(60);
         expect(validateInformationArchitecture(navRoutes)).toEqual([]);
         expect(new Set(allIaRoutes())).toEqual(new Set(navRoutes));
+        // Shell order is registry order, destination by destination.
+        expect(navRoutes).toEqual(allIaRoutes());
+    });
+
+    it('groups the shell nav under the seven destinations, in registry order', () => {
+        const groups = shellNavGroups();
+        expect(groups.map((group) => group.id)).toEqual(
+            IA_DESTINATIONS.map((destination) => destination.id),
+        );
+        for (const [index, destination] of IA_DESTINATIONS.entries()) {
+            expect(groups[index].label).toBe(destination.label);
+            expect(groups[index].routes).toEqual(
+                destination.routes.map((entry) => entry.route),
+            );
+            // Each destination's default route is reachable in its group.
+            expect(groups[index].routes).toContain(destination.defaultRoute);
+        }
     });
 
     it('resolves routes to their destination and label, hash or bare', () => {

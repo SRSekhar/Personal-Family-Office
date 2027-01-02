@@ -80,10 +80,12 @@ owner can do next; never a silent blank, never a fabricated zero:
 - **restricted** — name the licence/permission/owner gate; fail closed,
   invent nothing.
 
-## Information architecture — 7 destinations, 61 nav items absorbed
+## Information architecture — 7 destinations, 60 nav items (61 absorbed)
 
-The shell sidebar lists 61 nav items over 60 unique hash routes
-(`#import-management` appears twice). The IA maps each unique route to
+The shell sidebar listed 61 nav items over 60 unique hash routes
+(`#import-management` appeared twice); WP30-05B-1 regrouped it under
+the seven destinations and dropped the duplicate, so it now lists
+60 items over the same 60 unique routes. The IA maps each unique route to
 exactly one destination; hashes do not change, so deep links keep working:
 
 | Destination              | Default route                    | Routes                                                                                                                                                                                                                             |
@@ -102,9 +104,12 @@ Shell adoption, in order:
    with checked-in `renderDesignTokenCss()` output; replace hard-coded
    `#78857e` text with `var(--muted)` and the `#7cb8a0` focus outline
    with `var(--pfo-color-focus-ring)`.
-2. Render the sidebar from `IA_DESTINATIONS` (7 destinations, grouped
-   sub-navigation, active destination from `destinationForRoute(location.hash)`);
-   drop the duplicate `#import-management` nav item.
+2. **Done in WP30-05B-1:** sidebar grouped under the 7 `IA_DESTINATIONS`
+   (static grouped markup pinned to the registry by the drift test,
+   active destination and breadcrumb from `destinationForRoute`);
+   duplicate `#import-management` nav item dropped (61 → 60 items,
+   hashes unchanged). The ≤680px Menu disclosure from WP30-03 is
+   retained; step 3's bottom bar remains a later slice.
 3. Mobile: bottom bar with the 7 destinations at ≤680px, disclosure for
    sub-routes; keep the WP30-03 Escape/focus journey green at 320/375px.
 4. Command palette over `allIaRoutes()` + `iaRouteLabel()` (later slice).

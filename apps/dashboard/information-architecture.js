@@ -2,21 +2,19 @@
  * WP30-05 information architecture — seven top-level destinations
  * absorbing every route the shell currently exposes.
  *
- * The shell sidebar lists 61 nav items covering 60 unique hash
- * routes (`#import-management` appears twice, as "Choose an import"
- * and "Import management"). This registry is the contract for
- * collapsing that flat list into seven destinations with grouped
- * sub-navigation (and, later, a command palette): every existing
- * route maps to exactly one destination, route hashes do not
- * change, and no destination is a dead end — each declares a
- * default route that is one of its own routes.
- *
- * This module deliberately touches no shell file (`index.html`,
- * `app.js`, `styles.css`): the shell is owned by the open mobile-nav
- * work (PR #672). The shell adopts this registry when that ownership
- * clears; until then the tests pin the registry against the real
- * nav in `index.html`, so a route added to the shell without an IA
- * home fails the suite instead of drifting silently. See
+ * The shell sidebar previously listed 61 nav items covering 60
+ * unique hash routes (`#import-management` appeared twice, as
+ * "Choose an import" and "Import management"). WP30-05B-1 adopted
+ * this registry in the shell: the nav is grouped under the seven
+ * destinations below, the duplicate `#import-management` item is
+ * dropped (61 items / 60 unique routes before, 60 items / 60
+ * unique routes now), every existing route hash is unchanged, and
+ * no destination is a dead end — each declares a default route
+ * that is one of its own routes. `app.js` resolves the active
+ * destination and breadcrumb through this registry; the tests pin
+ * the registry against the real nav in `index.html`, so a route
+ * added to the shell without an IA home (or under the wrong
+ * destination) fails the suite instead of drifting silently. See
  * `docs/product/DESIGN-SYSTEM-AND-IA.md`.
  */
 
@@ -186,7 +184,7 @@ export function iaRouteLabel(routeOrHash, destinations = IA_DESTINATIONS) {
     return null;
 }
 
-/** Routes listed more than once in a nav route list (e.g. the shell's 61 items). */
+/** Routes listed more than once in a nav route list (the shell had one before WP30-05B-1). */
 export function findDuplicateNavRoutes(navRoutes) {
     const seen = new Set();
     const duplicates = new Set();
@@ -204,8 +202,8 @@ export function findDuplicateNavRoutes(navRoutes) {
  * its destination, and — when `navRoutes` is supplied — any nav
  * route with no IA home or IA route the shell does not expose.
  * Duplicate nav entries are not a problem here; report them with
- * `findDuplicateNavRoutes` so the shell can drop the repeat when it
- * adopts the IA.
+ * `findDuplicateNavRoutes` (the shell dropped its one repeat, the
+ * second `#import-management`, in WP30-05B-1).
  */
 export function validateInformationArchitecture(navRoutes = null, destinations = IA_DESTINATIONS) {
     const problems = [];

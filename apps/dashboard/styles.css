@@ -625,3 +625,16 @@ body{background:linear-gradient(180deg,#f7f9f6 0,#f3f6f2 340px,var(--pfo-color-b
 @media (max-width: 680px) {
     .review-desk .backtesting-controls { display: grid; grid-template-columns: minmax(0,1fr); }
 }
+
+/* WP30-05B-1 IA regroup: seven destination groups in the primary
+   nav, headings from design tokens only. Group wrappers shrink
+   (min-width:0) so the 320px disclosure list never overflows;
+   the <=680px disclosure mechanics above are unchanged. */
+.nav-destination{display:grid;gap:2px;min-width:0}
+.nav-destination .nav-group{color:var(--pfo-color-muted);overflow-wrap:anywhere}
+.nav-destination-active .nav-group{color:var(--pfo-color-accent)}
+.breadcrumb #page-breadcrumb-destination{padding:0;color:inherit}
+@media(max-width:680px){
+  .sidebar.mobile-nav-open .nav-destination{min-width:0}
+  .sidebar.mobile-nav-open .nav-group{min-width:0;overflow-wrap:anywhere}
+}
