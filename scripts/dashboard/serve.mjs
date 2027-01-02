@@ -88,6 +88,7 @@ import { explainResearchScreen } from './research-screening.mjs';
 import { PRINT_REPORT_PACK_BODY_LIMIT_BYTES, composePrintReportPack } from './print-report-pack.mjs';
 import { SCENARIO_COMPARE_BODY_LIMIT_BYTES, compareScenarios } from './scenario-compare.mjs';
 import { GOAL_EARMARKING_BODY_LIMIT_BYTES, analyzeGoalEarmarkingRequest } from './goal-earmarking.mjs';
+import { buildFamilyWealthProvenance } from './family-wealth-provenance.mjs';
 import { REQUEST_ID_HEADER, createServerLogger, logRequest, newRequestId } from './server-log.mjs';
 import { createGracefulShutdown } from './graceful-shutdown.mjs';
 import { HEALTH_PATH, READINESS_PATH, buildHealthProbeStatus, buildHealthStatus, buildReadinessProbeStatus, buildReadinessStatus, verifyDatabaseStartup } from './server-health.mjs';
@@ -1960,7 +1961,35 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                         sendJson(response, 404, { error: 'No family-wealth record has been saved to the local SQLite database yet.' });
                         return;
                     }
-                    sendJson(response, 200, stored);
+                    // Additive provenance object (WP30-08): present
+                    // totals with provenance, or suppressed totals
+                    // with a named reason — never ₹0 for missing.
+                    // Built read-only from the same stored records;
+                    // existing fields keep their names and values.
+                    let accountLinks;
+                    try {
+                        accountLinks = getAccountLinks(database).accountLinks;
+                    } catch (error) {
+                        // Invalid links suppress provenance (named),
+                        // they never hide the saved record itself.
+                        accountLinks = error instanceof Error ? error : new Error('Saved account links are invalid.');
+                    }
+                    let workspacePayload;
+                    try {
+                        workspacePayload = database.getWorkspace()?.payload ?? null;
+                    } catch (error) {
+                        // A workspace read failure likewise suppresses
+                        // provenance with its named cause; it never
+                        // turns this read into a 500 hiding the
+                        // saved family-wealth record itself.
+                        workspacePayload = error instanceof Error ? error : new Error('Saved workspace snapshot could not be read.');
+                    }
+                    const provenance = await buildFamilyWealthProvenance({
+                        stored,
+                        workspacePayload,
+                        accountLinks,
+                    });
+                    sendJson(response, 200, { ...stored, provenance });
                 } catch {
                     sendJson(response, 500, { error: 'The saved family-wealth record could not be validated. No database data was changed.' });
                 }

@@ -4,6 +4,7 @@ import { Identifier } from '@pfo/core';
 import {
     Currency,
     FamilyAccount,
+    FamilyInstitution,
     FamilyMember,
     InvestmentAccountType,
     ManualAssetHolding,
@@ -13,7 +14,12 @@ import {
     analyzeFamilyWealth,
     type FamilyWealthAnalysisInput,
 } from '../src/FamilyWealthAnalysis.js';
-import { annotateFamilyNetWorth } from '../src/FamilyWealthProvenance.js';
+import {
+    annotateFamilyNetWorth,
+    annotatePortfolioSnapshotNetWorth,
+    suppressedFamilyNetWorthProvenance,
+} from '../src/FamilyWealthProvenance.js';
+import type { PortfolioSnapshotInput } from '../src/PortfolioSnapshot.js';
 
 const AS_OF = new Date('2026-11-30T00:00:00.000Z');
 const RECORDED_AT = '2026-12-01T10:00:00.000Z';
@@ -208,5 +214,80 @@ describe('family net-worth provenance adapter (WP30-08)', () => {
                 recordedAt: '2026-12-01',
             }),
         ).toThrow(/canonical ISO-8601/);
+    });
+});
+
+describe('portfolio-snapshot net-worth provenance (WP30-08 serve object)', () => {
+    function snapshotInput(): PortfolioSnapshotInput {
+        const base = input();
+        return {
+            currency: base.currency,
+            asOf: base.asOf,
+            members: base.members,
+            institutions: [new FamilyInstitution(Identifier.create('inst-1'), 'Broker', 'broker')],
+            accounts: base.accounts,
+            instruments: [],
+            positions: [],
+            manualHoldings: base.manualHoldings,
+            cash: base.cash,
+            liabilities: base.liabilities,
+        };
+    }
+
+    it('annotates totals from the same snapshot the figures come from', () => {
+        const annotated = annotatePortfolioSnapshotNetWorth(snapshotInput(), {
+            recordedAt: RECORDED_AT,
+        });
+        // Cash 100,000 − verified liability 400,000; estimate excluded.
+        expect(annotated.netWorthVerified.value).toBe(-300_000);
+        expect(annotated.netWorthIncludingEstimates.value).toBe(49_700_000);
+        expect(annotated.netWorthVerified.provenance?.origin).toBe('derived');
+        expect(annotated.netWorthVerified.provenance?.confidence).toEqual({ kind: 'unknown' });
+    });
+
+    it('suppresses both totals naming exclusions, retaining provenance, never zero', () => {
+        const annotated = annotatePortfolioSnapshotNetWorth(snapshotInput(), {
+            recordedAt: RECORDED_AT,
+            excludedReasons: ['manual-holding "Home": asset class cannot be normalized.'],
+        });
+        for (const figure of [annotated.netWorthVerified, annotated.netWorthIncludingEstimates]) {
+            expect(figure.value).toBeNull();
+            expect(figure.unavailableReason).toMatch(/excluded from this snapshot/);
+            expect(figure.unavailableReason).toMatch(/"Home"/);
+            expect(figure.provenanceStatus).toBe('recorded');
+            expect(figure.provenance?.basisNote).toMatch(/excluded from this snapshot/);
+        }
+        expect(() =>
+            annotatePortfolioSnapshotNetWorth(snapshotInput(), {
+                recordedAt: RECORDED_AT,
+                excludedReasons: ['  '],
+            }),
+        ).toThrow(/non-empty/);
+    });
+
+    it('builds suppressed totals with recorded provenance and a named reason', () => {
+        const suppressed = suppressedFamilyNetWorthProvenance({
+            currency: Currency.INR,
+            asOf: AS_OF.toISOString(),
+            recordedAt: RECORDED_AT,
+            reason: 'cannot compute — no saved workspace snapshot is available.',
+        });
+        expect(suppressed.currency).toBe(Currency.INR);
+        expect(suppressed.asOf).toBe(AS_OF.toISOString());
+        for (const figure of [suppressed.netWorthVerified, suppressed.netWorthIncludingEstimates]) {
+            expect(figure.value).toBeNull();
+            expect(figure.unavailableReason).toMatch(/no saved workspace snapshot/);
+            expect(figure.provenance?.origin).toBe('derived');
+            expect(figure.provenance?.confidence).toEqual({ kind: 'unknown' });
+            expect(figure.provenance?.inputs?.[0]?.role).toBe('inputs-unavailable');
+        }
+        expect(() =>
+            suppressedFamilyNetWorthProvenance({
+                currency: Currency.INR,
+                asOf: AS_OF.toISOString(),
+                recordedAt: RECORDED_AT,
+                reason: '',
+            }),
+        ).toThrow(/non-empty/);
     });
 });

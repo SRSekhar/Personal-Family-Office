@@ -56,6 +56,7 @@ import {
 import {
     analyzeFamilyWealth,
     type FamilyWealthAnalysis,
+    type FamilyWealthAnalysisInput,
     type FamilyWealthHoldingInput,
     type FamilyWealthLiabilityInput,
     type FamilyWealthPriorSnapshot,
@@ -334,6 +335,22 @@ function buildAllocation(
 }
 
 export function buildPortfolioSnapshot(input: PortfolioSnapshotInput): PortfolioSnapshot {
+    return buildPortfolioSnapshotWithFamilyWealthInput(input).snapshot;
+}
+
+/**
+ * Build the snapshot together with the exact family-wealth analysis
+ * input its figures were computed from, so a provenance adapter can
+ * annotate those figures against the same snapshot — never a second
+ * read or a reconstructed input that could describe a different
+ * household state (WP30-08 serve object).
+ */
+export function buildPortfolioSnapshotWithFamilyWealthInput(
+    input: PortfolioSnapshotInput,
+): {
+    readonly snapshot: PortfolioSnapshot;
+    readonly familyWealthInput: FamilyWealthAnalysisInput;
+} {
     if (!isRecord(input)) {
         throw new RangeError('Portfolio snapshot input must be an object.');
     }
@@ -721,7 +738,7 @@ export function buildPortfolioSnapshot(input: PortfolioSnapshotInput): Portfolio
         }
     }
 
-    const familyWealth = analyzeFamilyWealth({
+    const familyWealthInput: FamilyWealthAnalysisInput = {
         currency,
         asOf,
         members: input['members'],
@@ -737,7 +754,8 @@ export function buildPortfolioSnapshot(input: PortfolioSnapshotInput): Portfolio
             ? { accountCashFlows: input['accountCashFlows'] }
             : {}),
         ...(input['priorSnapshot'] !== undefined ? { priorSnapshot: input['priorSnapshot'] } : {}),
-    });
+    };
+    const familyWealth = analyzeFamilyWealth(familyWealthInput);
 
     // Category and institution allocations regroup the same classified
     // values. They are suppressed wholesale exactly when the matching
@@ -774,7 +792,7 @@ export function buildPortfolioSnapshot(input: PortfolioSnapshotInput): Portfolio
 
     const performanceHistory = buildPerformanceHistory(history, familyWealth, asOf);
 
-    return {
+    const snapshot: PortfolioSnapshot = {
         version: PORTFOLIO_SNAPSHOT_VERSION,
         currency,
         asOf: asOf.toISOString(),
@@ -811,6 +829,7 @@ export function buildPortfolioSnapshot(input: PortfolioSnapshotInput): Portfolio
         performanceHistoryUnavailableReason: performanceHistory.reason,
         limitations: PORTFOLIO_SNAPSHOT_LIMITATIONS,
     };
+    return { snapshot, familyWealthInput };
 }
 
 type AllocationView = 'verified' | 'including-estimates';

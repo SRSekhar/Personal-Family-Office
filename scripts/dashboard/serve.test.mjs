@@ -328,6 +328,15 @@ describe('local dashboard preview server', () => {
         expect(read.status).toBe(200);
         const readBody = await read.json();
         expect(readBody).toMatchObject({ record, updatedAt: expect.any(String) });
+        // Additive provenance object (WP30-08): existing fields are
+        // unchanged, and with no saved workspace snapshot the totals
+        // are suppressed with a named reason — never ₹0.
+        expect(readBody.provenance.currency).toBe('INR');
+        expect(readBody.provenance.asOf).toBe(record.asOf);
+        expect(readBody.provenance.netWorthVerified.value).toBeNull();
+        expect(readBody.provenance.netWorthVerified.unavailableReason)
+            .toMatch(/no saved workspace snapshot/);
+        expect(readBody.provenance.netWorthIncludingEstimates.value).toBeNull();
 
         // A record that references an unknown member is refused, never
         // repaired, and the stored record is untouched.
@@ -347,6 +356,106 @@ describe('local dashboard preview server', () => {
             body: JSON.stringify({ record, expectedUpdatedAt: '2020-01-01T00:00:00.000Z' }),
         });
         expect(stale.status).toBe(409);
+    });
+
+    it('serves present and explicit-zero provenance totals, and suppresses on workspace read failure', async () => {
+        const root = await createRoot();
+        const origin = await startServer(root, { databasePath: join(root, '..', 'api-provenance.sqlite') });
+        const headers = { 'Content-Type': 'application/json' };
+        // Synthetic household (same hand-computed fixture as the
+        // provenance helper suite): holdings ₹22,000 + cash ₹50,000
+        // + manual ₹10,000 − liability ₹4,000 = ₹78,000 verified.
+        const record = {
+            format: 'pfo-family-wealth-record-v1', version: 1, recordId: 'family-provenance-1',
+            recordedAt: '2026-12-01T10:00:00.000Z', asOf: '2026-11-30T00:00:00.000Z', currency: 'INR',
+            members: [{ id: 'm1', name: 'Self', relationship: 'self' }],
+            institutions: [{ id: 'i1', name: 'Broker', kind: 'broker' }],
+            accounts: [{ id: 'acct-1', name: 'Brokerage', memberId: 'm1', institutionId: 'i1',
+                type: 'Brokerage', currency: 'INR', ownershipBasis: 'actual', fractionalSharesAllowed: false }],
+            manualHoldings: [{ id: 'manual-1', memberId: 'm1', assetClass: 'real-estate',
+                description: 'Test flat', valueMinorUnits: 1000000, ownershipBasis: 'actual',
+                valuationBasis: 'verified', valuationSource: 'Synthetic test deed',
+                asOf: '2026-11-30T00:00:00.000Z', recordedAt: '2026-12-01T10:00:00.000Z' }],
+            liabilities: [{ memberId: 'm1', description: 'Test loan', amountMinorUnits: 400000, basis: 'verified' }],
+        };
+        const payloadFor = (liabilities) => ({
+            schemaVersion: 16, currency: 'INR', exportedAt: '2026-12-01T10:00:00.000Z',
+            ...Object.fromEntries(WORKSPACE_COLLECTION_KEYS.map((key) => [key, []])),
+            investmentAccounts: [{ id: 'acct-1', name: 'Brokerage', institution: 'Broker', type: 'Brokerage', currency: 'INR' }],
+            investmentInstruments: [{ id: 'inst-1', name: 'Equity', type: 'Equity', currency: 'INR' }],
+            investmentTransactions: [{ id: 'tx-1', accountId: 'acct-1', instrumentId: 'inst-1', type: 'Purchase',
+                cashAmount: { amount: -20000, currency: 'INR' }, quantity: 10,
+                unitPrice: { amount: 2000, currency: 'INR' },
+                date: '2026-10-01T00:00:00.000Z', recordedAt: '2026-10-01T00:00:00.000Z', cashAccountId: 'cash-1' }],
+            investmentValuations: [{ instrumentId: 'inst-1', price: { amount: 2200, currency: 'INR' },
+                asOf: '2026-11-30T00:00:00.000Z', recordedAt: '2026-11-30T00:00:00.000Z',
+                sourceType: 'manual', sourceName: 'Test valuation' }],
+            investmentCashAccounts: [{ id: 'cash-1', investmentAccountId: 'acct-1', name: 'Brokerage cash',
+                currency: 'INR', createdAt: '2026-10-01T00:00:00.000Z' }],
+            investmentCashMovements: [{ id: 'mov-1', cashAccountId: 'cash-1', type: 'OpeningBalance',
+                amount: { amount: 70000, currency: 'INR' }, effectiveAt: '2026-10-01T00:00:00.000Z',
+                recordedAt: '2026-10-01T00:00:00.000Z', openingBalanceSource: 'manual' }],
+            familyMembers: record.members,
+            familyInstitutions: record.institutions,
+            familyAccounts: record.accounts,
+            familyManualHoldings: record.manualHoldings,
+            familyLiabilities: liabilities,
+            accountLinks: [{ id: '11111111-1111-4111-8111-111111111111', familyAccountId: 'acct-1',
+                investmentAccountId: 'acct-1', linkedAt: '2026-10-01T00:00:00.000Z', linkedBy: 'operator',
+                status: 'linked', history: [{ at: '2026-10-01T00:00:00.000Z', by: 'operator', action: 'linked' }] }],
+        });
+        const put = async (path, body) => {
+            const response = await fetch(`${origin}${path}`, {
+                method: 'PUT', headers, body: JSON.stringify(body),
+            });
+            const parsed = await response.json();
+            expect(response.status, JSON.stringify(parsed)).toBe(200);
+            return parsed;
+        };
+        const workspaceSave = await put('/api/v1/workspace', {
+            payload: payloadFor(record.liabilities), expectedUpdatedAt: null,
+        });
+        const familySave = await put('/api/v1/family-wealth', { record, expectedUpdatedAt: null });
+
+        const present = await (await fetch(`${origin}/api/v1/family-wealth`)).json();
+        expect(present.record).toEqual(record);
+        expect(present.provenance.currency).toBe('INR');
+        expect(present.provenance.asOf).toBe(record.asOf);
+        expect(present.provenance.netWorthVerified.value).toBe(7800000);
+        expect(present.provenance.netWorthVerified.unavailableReason).toBeNull();
+        expect(present.provenance.netWorthVerified.provenanceStatus).toBe('recorded');
+        expect(present.provenance.netWorthIncludingEstimates.value).toBe(7800000);
+
+        // Explicit zero: liability raised to the verified asset
+        // total (₹82,000) — present ₹0, never confused with missing.
+        const zeroLiabilities = [{ ...record.liabilities[0], amountMinorUnits: 8200000 }];
+        await put('/api/v1/workspace', {
+            payload: payloadFor(zeroLiabilities), expectedUpdatedAt: workspaceSave.updatedAt,
+        });
+        await put('/api/v1/family-wealth', {
+            record: { ...record, liabilities: zeroLiabilities },
+            expectedUpdatedAt: familySave.updatedAt,
+        });
+        const zero = await (await fetch(`${origin}/api/v1/family-wealth`)).json();
+        expect(zero.provenance.netWorthVerified.value).toBe(0);
+        expect(zero.provenance.netWorthVerified.unavailableReason).toBeNull();
+        expect(zero.provenance.netWorthIncludingEstimates.value).toBe(0);
+
+        // A workspace read failure suppresses provenance with its
+        // named cause; the saved record is still served (no 500)
+        // and raw error text is not echoed.
+        const fault = vi.spyOn(WorkspaceDatabase.prototype, 'getWorkspace')
+            .mockImplementationOnce(() => { throw new Error('unreadable: raw-marker-999'); });
+        try {
+            const response = await fetch(`${origin}/api/v1/family-wealth`);
+            expect(response.status).toBe(200);
+            const body = await response.json();
+            expect(body.record.recordId).toBe('family-provenance-1');
+            expect(body.provenance.netWorthVerified.value).toBeNull();
+            expect(body.provenance.netWorthVerified.unavailableReason)
+                .toMatch(/saved workspace snapshot could not be read/);
+            expect(JSON.stringify(body)).not.toMatch(/raw-marker-999/);
+        } finally { fault.mockRestore(); }
     });
 
     it('keeps committed save receipts when the audit sink fails and reports lost acknowledgements honestly', async () => {

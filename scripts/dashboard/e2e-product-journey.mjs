@@ -29,11 +29,12 @@
  *   2. Family setup — members, institutions, accounts and a manual
  *      holding are created, saved, and still there after a server
  *      restart on the same database.
- *   2P. Figure provenance (WP30-05B-2) — the mounted provenance
- *      workspace beside Net worth: with a saved family record but
- *      no server provenance object yet, both totals are suppressed
- *      with the reason (never ₹0), the not-recorded badge and its
- *      warning are visible without expanding anything, the
+ *   2P. Figure provenance (WP30-05B-2 mount, WP30-08 serve
+ *      object) — the mounted provenance workspace beside Net
+ *      worth: with a saved family record but no saved workspace
+ *      snapshot yet, both totals are suppressed naming that cause
+ *      (never ₹0), the derived badge and unknown confidence are
+ *      visible without expanding anything, the
  *      drill-down opens/closes from the keyboard, and the panel
  *      does not overflow at 320/375px. No dialog is opened.
  *   2S. Research screening (WP30-05B-3) — empty criteria builder
@@ -1099,11 +1100,17 @@ try {
     assertNoPageErrors(pageErrors, 'family setup');
 
     tracker.step('2P. figure provenance mount');
-    // 2P. Figure provenance (WP30-05B-2): private workspace, family
-    // record saved in step 2. The family-wealth response carries no
-    // provenance object yet (serve lane), so the mount must show
-    // both totals suppressed with the reason — never ₹0 — with the
-    // not-recorded badge and warning visible outside the drill-down.
+    // 2P. Figure provenance (WP30-05B-2 mount, WP30-08 serve object):
+    // private workspace, family record saved in step 2. The
+    // family-wealth response now carries the additive provenance
+    // object, but at this point only the family record is saved:
+    // no workspace snapshot has been saved to SQLite yet (the
+    // ledger seed and workspace save come later), so ledger
+    // holdings and cash are unavailable and the mount must show
+    // both totals suppressed naming that cause — never ₹0, and
+    // never a manual-holdings-only sum relabelled as net worth —
+    // with the derived badge and unknown confidence visible
+    // outside the drill-down.
     await page.goto(baseUrl + '#figure-provenance', { waitUntil: 'load' });
     const provenancePanel = page.locator('#figure-provenance');
     await provenancePanel.locator('.provenance-card').first()
@@ -1113,9 +1120,17 @@ try {
     const provenanceText = await provenancePanel.innerText();
     assert.match(provenanceText, /Net worth \(verified\)/);
     assert.match(provenanceText, /Net worth \(including estimates\)/);
-    assert.match(provenanceText, /Cannot compute — the server does not supply a provenance object/);
-    assert.match(provenanceText, /Provenance not recorded/);
-    assert.match(provenanceText, /predates provenance recording/);
+    assert.match(provenanceText, /Cannot compute —/);
+    // Pin the actual suppression cause, not just suppression: no
+    // saved workspace snapshot exists yet at 2P, so both totals
+    // are suppressed naming that — a manual-holdings-only sum is
+    // never presented as net worth.
+    assert.match(provenanceText, /no saved workspace snapshot/);
+    assert.match(provenanceText, /not presented as net worth/);
+    assert.equal(provenanceText.includes('does not supply a provenance object'), false,
+        'the serve provenance object has landed; suppression names the actual cause');
+    assert.match(provenanceText, /Derived \(calculated\)/);
+    assert.match(provenanceText, /Confidence unknown/);
     assert.equal(provenanceText.includes('₹0.00'), false,
         'a suppressed total is never rendered as ₹0');
     assert.equal(await page.locator('.nav-item[href="#figure-provenance"]').getAttribute('aria-current'), 'page',

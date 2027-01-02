@@ -120,7 +120,11 @@ export type {
     FamilyWealthPriorSnapshot,
     FamilyWealthSectorConcentration,
 } from './FamilyWealthAnalysis.js';
-export { annotateFamilyNetWorth } from './FamilyWealthProvenance.js';
+export {
+    annotateFamilyNetWorth,
+    annotatePortfolioSnapshotNetWorth,
+    suppressedFamilyNetWorthProvenance,
+} from './FamilyWealthProvenance.js';
 export type { FamilyNetWorthProvenance } from './FamilyWealthProvenance.js';
 export {
     analyzeConsolidatedFamilyWealth,
@@ -144,6 +148,7 @@ export type { BenchmarkComparison, BenchmarkComparisonInput } from './BenchmarkC
 
 export {
     buildPortfolioSnapshot,
+    buildPortfolioSnapshotWithFamilyWealthInput,
     PORTFOLIO_SNAPSHOT_VERSION,
     validatePortfolioSnapshot,
 } from './PortfolioSnapshot.js';
