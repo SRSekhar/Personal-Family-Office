@@ -45,6 +45,8 @@ import { renderHistoricalSnapshotsReportHtml } from './historical-snapshots-repo
 import { destinationForRoute, iaRouteLabel } from './information-architecture.js';
 import { mountProvenanceWorkspace } from './provenance-workspace.js';
 import { mountResearchScreeningWorkspace } from './research-screening-workspace.js';
+import { mountGoalEarmarkingWorkspace } from './goal-earmarking-workspace.js';
+import { mountScenarioLabWorkspace } from './scenario-lab-workspace.js';
 import { filterFinancialRecords } from './record-filter.js';
 import { sortFinancialRecords } from './record-sort.js';
 import { CrossTabDivergenceError, RESTORE_IN_PROGRESS_STORAGE_KEY, assertCollectionUnchanged, assertRecordFormUnchanged, captureRecordFormBaseline, clearRestoreMarker, findStoredCollectionRecord, noteCollectionBaseline, persistJson, readJsonArray, readRestoreMarker, restoreStorageSnapshot, writeCollectionGuarded, writeRestoreMarker } from './storage.js';
@@ -5429,6 +5431,50 @@ function renderResearchScreening() {
 }
 window.addEventListener('hashchange', renderResearchScreening);
 renderResearchScreening();
+
+// WP30-05B-4 mount: goal earmarking workspace, route
+// #goal-earmarking under Planning. The existing
+// POST /api/v1/goals/earmarking/analyze route (#703) is the only
+// computation path; the shell adapter mounts lazily on first entry
+// and keeps that one mount so entered goals/assets survive
+// navigating away and back. Nothing is prefilled and nothing is
+// persisted (persisted earmarks are a later slice); conflicts
+// render before any apply affordance, and v1 has none.
+let goalEarmarkingMounted = false;
+function renderGoalEarmarking() {
+    if (window.location.hash !== '#goal-earmarking' || goalEarmarkingMounted) return;
+    const host = $('#goal-earmarking-host');
+    if (!host) return;
+    mountGoalEarmarkingWorkspace(host);
+    goalEarmarkingMounted = true;
+    const status = $('#goal-earmarking-status');
+    if (status) status.textContent = 'Empty earmarking form — nothing prefilled, nothing saved';
+}
+window.addEventListener('hashchange', renderGoalEarmarking);
+renderGoalEarmarking();
+
+// WP30-05B-5 mount: scenario lab workspace, route #scenario-lab
+// under Planning. The existing POST /api/v1/scenarios/compare
+// route (markers verified on main) is the only computation path;
+// the shell mounts lazily on first entry and keeps that one mount
+// so entered assumptions survive navigation. No base field is
+// seeded by the shell: return/inflation/contribution start blank
+// and are required, and nothing is persisted (saved scenarios are
+// a later slice).
+let scenarioLabMounted = false;
+function renderScenarioLab() {
+    if (window.location.hash !== '#scenario-lab' || scenarioLabMounted) return;
+    const host = $('#scenario-lab-host');
+    if (!host) return;
+    mountScenarioLabWorkspace(host);
+    scenarioLabMounted = true;
+    const status = $('#scenario-lab-status');
+    if (status) status.textContent = 'Empty scenario form — no return or inflation prefilled, nothing saved';
+}
+window.addEventListener('hashchange', renderScenarioLab);
+renderScenarioLab();
+
+
 
 
 // Mobile navigation disclosure (A01-C10-01): at <=680px the toggle

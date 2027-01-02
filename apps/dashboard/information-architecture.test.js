@@ -87,15 +87,17 @@ describe('WP30-05 information architecture', () => {
         // 60 unique routes, hashes unchanged. WP30-05B-2 mounted
         // the provenance workspace: +1 route, asserted 60 -> 61.
         // WP30-05B-3 screening mount: +1 more, asserted 61 -> 62.
-        expect(navRoutes).toHaveLength(62);
-        expect(new Set(navRoutes).size).toBe(62);
+        // WP30-05B-4 goal earmarking mount: +1 more, asserted 62 -> 63.
+        // WP30-05B-5 scenario lab mount: +1 more, asserted 63 -> 64.
+        expect(navRoutes).toHaveLength(64);
+        expect(new Set(navRoutes).size).toBe(64);
         expect(navRoutes).toContain('figure-provenance');
         expect(navRoutes).toContain('research-screening');
         expect(findDuplicateNavRoutes(navRoutes)).toEqual([]);
         expect(navRoutes.filter((route) => route === 'import-management')).toHaveLength(1);
 
-        expect(allIaRoutes()).toHaveLength(62);
-        expect(new Set(allIaRoutes()).size).toBe(62);
+        expect(allIaRoutes()).toHaveLength(64);
+        expect(new Set(allIaRoutes()).size).toBe(64);
         expect(validateInformationArchitecture(navRoutes)).toEqual([]);
         expect(new Set(allIaRoutes())).toEqual(new Set(navRoutes));
         // Shell order is registry order, destination by destination.
