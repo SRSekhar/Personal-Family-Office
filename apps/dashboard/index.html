@@ -156,6 +156,7 @@
                     <span class="nav-group" id="nav-destination-family-settings">Family &amp; settings</span>
                     <a class="nav-item" href="#family-setup"><span class="nav-icon">👥</span> Family setup</a>
                     <a class="nav-item" href="#audit-backup"><span class="nav-icon">⛁</span> Audit &amp; backup</a>
+                    <a class="nav-item" href="#context-pack"><span class="nav-icon">⇧</span> Chat context pack</a>
                     <a class="nav-item" href="#settings"><span class="nav-icon">⚙</span> Settings &amp; data</a>
                 </div>
             </nav>
@@ -2420,6 +2421,12 @@
                 <div class="panel-header"><div><p class="eyebrow">OWNER-ENTERED NEEDS, ARITHMETIC ONLY</p><h2 id="coverage-gap-heading">Coverage gap</h2></div><span class="panel-tag" id="coverage-gap-status" aria-live="polite">Not loaded yet</span></div>
                 <p class="financial-health-intro">Life gap is your entered needs lines minus recorded active life cover minus assets you select to earmark, with the formula and every input beside the result. Health cover is compared only with a target you set. This is arithmetic for professional validation — never a recommendation of a policy, insurer or purchase, and never an adequacy verdict.</p>
                 <div id="coverage-gap-host"></div>
+            </section>
+
+            <section class="panel context-pack-panel" id="context-pack" aria-labelledby="context-pack-heading">
+                <div class="panel-header"><div><p class="eyebrow">TIER L1 AGGREGATES ONLY, EXPORT OFF</p><h2 id="context-pack-heading">Chat context pack</h2></div><span class="panel-tag" id="context-pack-status" aria-live="polite">Not loaded yet</span></div>
+                <p class="financial-health-intro">Preview the literal L1 aggregate pack and its redaction report, review imported replies in quarantine, and read the append-only share log. Export is OFF: the recorded owner-action flag mechanism (§9.4 1A) is default-off with a kill switch, retention is hash + redaction report + share log only (§9.4 2A, no payload retained), and enabling export is a separate recorded owner action after this mount and a gate re-run — nothing here enables it, and a backup restore can never enable it.</p>
+                <div id="context-pack-host"></div>
             </section>
 
             <section class="panel" id="research" aria-labelledby="research-heading">

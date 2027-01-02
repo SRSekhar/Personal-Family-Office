@@ -764,3 +764,15 @@ body{background:linear-gradient(180deg,#f7f9f6 0,#f3f6f2 340px,var(--pfo-color-b
 .coverage-gap-panel button{min-height:40px;padding:8px 16px;border:1px solid var(--pfo-color-accent);border-radius:var(--pfo-radius-medium);background:var(--pfo-color-accent-soft);color:var(--pfo-color-ink);font:inherit;cursor:pointer}
 .coverage-gap-panel :focus-visible{outline:3px solid var(--pfo-color-focus-ring);outline-offset:2px}
 @media(max-width:680px){.coverage-gap-panel{padding:16px}}
+
+/* WP30-15C context-pack mount container, token-only. */
+.context-pack-panel{margin-top:17px;padding:22px;min-width:0;overflow-wrap:anywhere}
+#context-pack-host{min-width:0;max-width:100%}
+.context-pack-panel label{display:grid;gap:4px;margin:8px 0;color:var(--pfo-color-muted)}
+.context-pack-panel input,.context-pack-panel select,.context-pack-panel textarea{width:100%;max-width:100%;min-height:40px;padding:8px;border:1px solid var(--pfo-color-line-strong);border-radius:var(--pfo-radius-medium);background:var(--pfo-color-panel);color:var(--pfo-color-ink);font:inherit}
+.context-pack-panel input[type="checkbox"]{width:auto;min-height:auto}
+.context-pack-panel button{min-height:40px;padding:8px 16px;margin:8px 8px 8px 0;border:1px solid var(--pfo-color-accent);border-radius:var(--pfo-radius-medium);background:var(--pfo-color-accent-soft);color:var(--pfo-color-ink);font:inherit;cursor:pointer}
+.context-pack-panel button:disabled{opacity:.55;cursor:not-allowed}
+.context-pack-panel :focus-visible{outline:3px solid var(--pfo-color-focus-ring);outline-offset:2px}
+.context-pack-preview,.context-pack-import{overflow-wrap:anywhere}
+@media(max-width:680px){.context-pack-panel{padding:16px}}

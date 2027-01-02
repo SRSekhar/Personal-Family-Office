@@ -51,6 +51,8 @@ import { mountSmallcasePpfNpsWorkspace } from './smallcase-ppf-nps-workspace.js'
 import { SMALLCASE_PPF_NPS_STORAGE_NAMESPACE, emptySmallcasePpfNpsRecords, validateSmallcasePpfNpsRecords } from './smallcase-ppf-nps.js';
 import { mountCoverageGapWorkspace } from './coverage-gap-workspace.js';
 import { COVERAGE_GAP_INPUTS_STORAGE_NAMESPACE, readCoverageGapInputs, validateCoverageGapInputs } from './coverage-gap.js';
+import { CONTEXT_PACK_BRIDGE_STORAGE_NAMESPACE, mountContextPackWorkspace } from './context-pack-workspace.js';
+import { validateContextPackBridgeRecordsForBackup } from './context-pack-bridge-records.js';
 import { filterFinancialRecords } from './record-filter.js';
 import { sortFinancialRecords } from './record-sort.js';
 import { CrossTabDivergenceError, RESTORE_IN_PROGRESS_STORAGE_KEY, assertCollectionUnchanged, assertRecordFormUnchanged, captureRecordFormBaseline, clearRestoreMarker, findStoredCollectionRecord, noteCollectionBaseline, persistJson, readJsonArray, readRestoreMarker, restoreStorageSnapshot, writeCollectionGuarded, writeRestoreMarker } from './storage.js';
@@ -2677,6 +2679,13 @@ function readOptionalBackupCollections() {
         collections.coverageGapInputs = validateCoverageGapInputs(
             sharedWorkspaceSnapshot().read(COVERAGE_GAP_INPUTS_STORAGE_NAMESPACE));
     }
+    // Phase 2 shell wiring: contextPackBridgeRecords joins the payload as an
+    // optional, absent-preserved collection. Present-but-corrupt
+    // storage throws, pausing save/export instead of dropping it.
+    if (localStorage.getItem(CONTEXT_PACK_BRIDGE_STORAGE_NAMESPACE) !== null) {
+        collections.contextPackBridgeRecords = validateContextPackBridgeRecordsForBackup(
+            sharedWorkspaceSnapshot().read(CONTEXT_PACK_BRIDGE_STORAGE_NAMESPACE));
+    }
     return collections;
 }
 
@@ -2735,6 +2744,10 @@ function persistOptionalBackupCollections(backup) {
     if (backup.includesCoverageGapInputs) {
         writeCollectionGuarded(localStorage, COVERAGE_GAP_INPUTS_STORAGE_NAMESPACE,
             JSON.stringify(validateCoverageGapInputs(backup.coverageGapInputs)), 'Coverage-gap inputs');
+    }
+    if (backup.includesContextPackBridgeRecords) {
+        writeCollectionGuarded(localStorage, CONTEXT_PACK_BRIDGE_STORAGE_NAMESPACE,
+            JSON.stringify(validateContextPackBridgeRecordsForBackup(backup.contextPackBridgeRecords)), 'Context-pack bridge records');
     }
 }
 
@@ -3300,7 +3313,7 @@ function updateDatabaseAutoSaveButton() {
 
 // Unreadable browser values count as existing data: recovery must never assume they are disposable.
 function hasBrowserWorkspaceData() {
-    const keys = [STORAGE_KEY, GOALS_STORAGE_KEY, CASH_FLOW_STORAGE_KEY, CASH_FLOW_BUDGETS_STORAGE_KEY, HISTORICAL_STORAGE_KEY, ...Object.values(INVESTMENT_STORAGE_KEYS), ...Object.values(INVESTMENT_CASH_STORAGE_KEYS), INVESTMENT_ALLOCATION_STORAGE_KEY, INVESTMENT_CONCENTRATION_STORAGE_KEY, INVESTMENT_EXPOSURE_STORAGE_KEY, INVESTMENT_EXPOSURE_POLICY_STORAGE_KEY, INVESTMENT_DRAWDOWN_SNAPSHOT_STORAGE_KEY, INVESTMENT_DRAWDOWN_CALENDAR_STORAGE_KEY, INVESTMENT_STATEMENT_EVIDENCE_STORAGE_KEY, FAMILY_REGISTRY_STORAGE_KEY, LEDGER_IMPORT_TEMPLATES_STORAGE_KEY, LEDGER_PENDING_REVIEW_STORAGE_KEY, LEDGER_RECONCILIATION_HISTORY_STORAGE_KEY, INVESTMENT_CORPORATE_ACTIONS_STORAGE_KEY, ACCOUNT_LINKS_STORAGE_KEY, LEDGER_CORRECTION_PROPOSALS_STORAGE_NAMESPACE, LEDGER_RECONCILIATION_FINDINGS_STORAGE_NAMESPACE, INVESTMENT_LEDGER_IMPORT_OUTCOMES_STORAGE_KEY, INVESTMENT_LEDGER_IMPORT_SESSIONS_STORAGE_KEY, LEDGER_RECONCILIATION_RUNS_STORAGE_NAMESPACE, ACCOUNT_CONNECTIONS_STORAGE_NAMESPACE, ACCOUNT_SYNC_HISTORY_STORAGE_NAMESPACE, IMPORT_HISTORY_KEY, LEDGER_FINDING_EVIDENCE_STORAGE_NAMESPACE, INSURANCE_POLICIES_STORAGE_NAMESPACE, ESTATE_NOMINATIONS_STORAGE_NAMESPACE, FAMILY_OBLIGATIONS_STORAGE_NAMESPACE, ILLIQUID_ASSETS_STORAGE_NAMESPACE, INSTRUMENT_CLASSIFICATIONS_STORAGE_NAMESPACE, CONSOLIDATED_FAMILY_WEALTH_STORAGE_NAMESPACE, AI_RESEARCH_RECORDS_STORAGE_NAMESPACE, AI_PROVIDER_SELECTION_KEY, MARKET_INTELLIGENCE_LAB_NAMESPACE, FIRE_SIMULATION_RECORDS_STORAGE_NAMESPACE, RESTORE_DRILL_RECORD_STORAGE_NAMESPACE, SMALLCASE_PPF_NPS_STORAGE_NAMESPACE, COVERAGE_GAP_INPUTS_STORAGE_NAMESPACE];
+    const keys = [STORAGE_KEY, GOALS_STORAGE_KEY, CASH_FLOW_STORAGE_KEY, CASH_FLOW_BUDGETS_STORAGE_KEY, HISTORICAL_STORAGE_KEY, ...Object.values(INVESTMENT_STORAGE_KEYS), ...Object.values(INVESTMENT_CASH_STORAGE_KEYS), INVESTMENT_ALLOCATION_STORAGE_KEY, INVESTMENT_CONCENTRATION_STORAGE_KEY, INVESTMENT_EXPOSURE_STORAGE_KEY, INVESTMENT_EXPOSURE_POLICY_STORAGE_KEY, INVESTMENT_DRAWDOWN_SNAPSHOT_STORAGE_KEY, INVESTMENT_DRAWDOWN_CALENDAR_STORAGE_KEY, INVESTMENT_STATEMENT_EVIDENCE_STORAGE_KEY, FAMILY_REGISTRY_STORAGE_KEY, LEDGER_IMPORT_TEMPLATES_STORAGE_KEY, LEDGER_PENDING_REVIEW_STORAGE_KEY, LEDGER_RECONCILIATION_HISTORY_STORAGE_KEY, INVESTMENT_CORPORATE_ACTIONS_STORAGE_KEY, ACCOUNT_LINKS_STORAGE_KEY, LEDGER_CORRECTION_PROPOSALS_STORAGE_NAMESPACE, LEDGER_RECONCILIATION_FINDINGS_STORAGE_NAMESPACE, INVESTMENT_LEDGER_IMPORT_OUTCOMES_STORAGE_KEY, INVESTMENT_LEDGER_IMPORT_SESSIONS_STORAGE_KEY, LEDGER_RECONCILIATION_RUNS_STORAGE_NAMESPACE, ACCOUNT_CONNECTIONS_STORAGE_NAMESPACE, ACCOUNT_SYNC_HISTORY_STORAGE_NAMESPACE, IMPORT_HISTORY_KEY, LEDGER_FINDING_EVIDENCE_STORAGE_NAMESPACE, INSURANCE_POLICIES_STORAGE_NAMESPACE, ESTATE_NOMINATIONS_STORAGE_NAMESPACE, FAMILY_OBLIGATIONS_STORAGE_NAMESPACE, ILLIQUID_ASSETS_STORAGE_NAMESPACE, INSTRUMENT_CLASSIFICATIONS_STORAGE_NAMESPACE, CONSOLIDATED_FAMILY_WEALTH_STORAGE_NAMESPACE, AI_RESEARCH_RECORDS_STORAGE_NAMESPACE, AI_PROVIDER_SELECTION_KEY, MARKET_INTELLIGENCE_LAB_NAMESPACE, FIRE_SIMULATION_RECORDS_STORAGE_NAMESPACE, RESTORE_DRILL_RECORD_STORAGE_NAMESPACE, SMALLCASE_PPF_NPS_STORAGE_NAMESPACE, COVERAGE_GAP_INPUTS_STORAGE_NAMESPACE, CONTEXT_PACK_BRIDGE_STORAGE_NAMESPACE];
     const absent = Symbol('absent-storage-value');
     try {
         return keys.some((key) => {
@@ -3755,7 +3768,7 @@ function buildServerRestorePayload(backup, validatedRecords, parsed) {
         ledgerReconciliationFindings: backup.ledgerReconciliationFindings,
         investmentLedgerImportOutcomes: backup.investmentLedgerImportOutcomes,
     };
-    for (const key of ['investmentLedgerImportSessions', 'ledgerReconciliationRuns', 'ledgerFindingEvidence', 'accountConnections', 'accountSyncHistory', 'dashboardImportHistory', 'insurancePolicies', 'estateNominations', 'familyObligations', 'illiquidAssets', 'instrumentClassifications', 'consolidatedFamilyWealthRecords', 'aiResearchRecords', 'aiProviderSelection', 'marketIntelligenceRecords', 'fireSimulationRecords', 'restoreDrillRecord', 'smallcasePpfNpsRecords', 'coverageGapInputs', 'excludedCollections']) {
+    for (const key of ['investmentLedgerImportSessions', 'ledgerReconciliationRuns', 'ledgerFindingEvidence', 'accountConnections', 'accountSyncHistory', 'dashboardImportHistory', 'insurancePolicies', 'estateNominations', 'familyObligations', 'illiquidAssets', 'instrumentClassifications', 'consolidatedFamilyWealthRecords', 'aiResearchRecords', 'aiProviderSelection', 'marketIntelligenceRecords', 'fireSimulationRecords', 'restoreDrillRecord', 'smallcasePpfNpsRecords', 'coverageGapInputs', 'contextPackBridgeRecords', 'excludedCollections']) {
         if (backup[key] !== undefined) payload[key] = backup[key];
     }
     return payload;
@@ -3847,6 +3860,7 @@ function prevalidateBrowserRestoreWrites(backup, validatedRecords) {
         if (backup[key] !== undefined) JSON.stringify(backup[key]);
     }
     if (backup.includesCoverageGapInputs) validateCoverageGapInputs(backup.coverageGapInputs);
+    if (backup.includesContextPackBridgeRecords) validateContextPackBridgeRecordsForBackup(backup.contextPackBridgeRecords);
     if (backup.includesInstrumentClassifications) {
         validateInstrumentClassifications(backup.instrumentClassifications,
             { instruments: effectiveLedger.investmentInstruments });
@@ -4103,6 +4117,7 @@ async function adoptServerPreservedCollections(backup, serverRestoreUpdatedAt) {
         restoreDrillRecord: 'includesRestoreDrillRecord',
         smallcasePpfNpsRecords: 'includesSmallcasePpfNpsRecords',
         coverageGapInputs: 'includesCoverageGapInputs',
+        contextPackBridgeRecords: 'includesContextPackBridgeRecords',
     };
     for (const [key, flag] of Object.entries(flagByKey)) {
         if (!backup[flag] && serverPayload[key] !== undefined) {
@@ -4162,6 +4177,7 @@ function restoreGuardedKeys() {
         FIRE_SIMULATION_RECORDS_STORAGE_NAMESPACE, RESTORE_DRILL_RECORD_STORAGE_NAMESPACE,
         SMALLCASE_PPF_NPS_STORAGE_NAMESPACE,
         COVERAGE_GAP_INPUTS_STORAGE_NAMESPACE,
+        CONTEXT_PACK_BRIDGE_STORAGE_NAMESPACE,
     ];
 }
 
@@ -4637,7 +4653,8 @@ function importData(file, options = {}) {
                     ...(backup.includesFireSimulationRecords ? [FIRE_SIMULATION_RECORDS_STORAGE_NAMESPACE] : []),
                     ...(backup.includesRestoreDrillRecord ? [RESTORE_DRILL_RECORD_STORAGE_NAMESPACE] : []),
                     ...(backup.includesSmallcasePpfNpsRecords ? [SMALLCASE_PPF_NPS_STORAGE_NAMESPACE] : []),
-                    ...(backup.includesCoverageGapInputs ? [COVERAGE_GAP_INPUTS_STORAGE_NAMESPACE] : [])];
+                    ...(backup.includesCoverageGapInputs ? [COVERAGE_GAP_INPUTS_STORAGE_NAMESPACE] : []),
+                    ...(backup.includesContextPackBridgeRecords ? [CONTEXT_PACK_BRIDGE_STORAGE_NAMESPACE] : [])];
                 try {
                     previousValues = storageKeys.map((key) => [key, localStorage.getItem(key)]);
                     prevalidateBrowserRestoreWrites(backup, validatedRecords);
@@ -5680,6 +5697,71 @@ window.addEventListener('pfo:workspace-updated', () => {
     renderCoverageGap();
 });
 renderCoverageGap();
+
+// WP30-15C mount: context-pack consent surface, route
+// #context-pack under Family & settings, EXPORT OFF (§9.4
+// 1A/2A). The shell supplies no enablement record and renders no
+// enable control: the default-off recorded owner-action flag
+// stays off, the separate enable action comes only after this
+// mount + gate re-run, and enablement is never carried by a
+// backup. Bridge records (hash-only share log + inbox, §9.4 2A)
+// join backup/restore as the optional contextPackBridgeRecords
+// collection. inputsProvider wires exactly one recorded
+// aggregate so far — the net-worth band from private-workspace
+// records, origin manual (never upgraded); other template fields
+// are withheld by the redaction report until their aggregates
+// are wired. Demo/sample data is never supplied, and an empty
+// private record set is cannot-compute, not a zero pack.
+let contextPackMounted = false;
+function renderContextPack() {
+    if (window.location.hash !== '#context-pack' || contextPackMounted) return;
+    const host = $('#context-pack-host');
+    if (!host) return;
+    const status = $('#context-pack-status');
+    try {
+        mountContextPackWorkspace(host, {
+            storage: localStorage,
+            inputsProvider: () => {
+                if (workspace !== 'private'
+                    || !isPrivateWorkspaceAllowed(window.location.hostname)
+                    || records.length === 0) return null;
+                const totals = calculateFinancialTotals(records);
+                return {
+                    fields: {
+                        netWorthBand: {
+                            value: Math.round(totals.netWorth * 100),
+                            origin: 'manual',
+                        },
+                    },
+                    sensitiveTerms: records
+                        .map((record) => record.name)
+                        .filter((name) => typeof name === 'string' && name.trim() !== ''),
+                };
+            },
+        });
+    } catch (error) {
+        host.replaceChildren();
+        const message = document.createElement('p');
+        message.className = 'form-note';
+        message.textContent = 'Cannot compute — the saved context-pack records could not be validated ('
+            + (error instanceof Error ? error.message : String(error))
+            + '), so the consent surface is not shown rather than resetting the share log. '
+            + 'The stored records were left untouched and export remains off.';
+        host.append(message);
+        if (status) status.textContent = 'Saved records invalid — left untouched, export off';
+        contextPackMounted = true;
+        return;
+    }
+    contextPackMounted = true;
+    if (status) status.textContent = 'Export OFF — separate recorded owner enable action required';
+}
+window.addEventListener('hashchange', renderContextPack);
+window.addEventListener('pfo:workspace-updated', () => {
+    contextPackMounted = false;
+    renderContextPack();
+});
+renderContextPack();
+
 
 
 
