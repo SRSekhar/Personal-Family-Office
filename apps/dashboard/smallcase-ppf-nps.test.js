@@ -467,9 +467,9 @@ describe('N6 create-basket + manual PPF/NPS entry', () => {
                 schemeLabel: 'ppf',
                 linkedHoldingId: 'holding-ppf',
                 statementAsOf: '',
-                contributionDate: '2026-04-05',
-                contributionAmount: '1000',
-                contributionSourceNote: 'synthetic statement',
+                firstContributionDate: '2026-04-05',
+                firstContributionAmount: '1000',
+                firstContributionSourceNote: 'synthetic statement',
             },
             recordedHoldings,
             'ppf-created',
@@ -493,9 +493,9 @@ describe('N6 create-basket + manual PPF/NPS entry', () => {
         const added = parseAddContributionForm(
             {
                 accountRecordId: 'ppf-created',
-                contributionDate: '2026-05-05',
-                contributionAmount: '0',
-                contributionSourceNote: 'explicit zero (synthetic)',
+                addedContributionDate: '2026-05-05',
+                addedContributionAmount: '0',
+                addedContributionSourceNote: 'explicit zero (synthetic)',
             },
             'contribution-2',
         );
@@ -527,15 +527,25 @@ describe('N6 create-basket + manual PPF/NPS entry', () => {
                     schemeLabel: 'ppf',
                     linkedHoldingId: 'holding-ppf',
                     statementAsOf: '',
-                    contributionDate: '2026-04-05',
-                    contributionAmount: '',
-                    contributionSourceNote: '',
+                    firstContributionDate: '2026-04-05',
+                    firstContributionAmount: '',
+                    firstContributionSourceNote: '',
                 },
                 recordedHoldings,
                 'bad2',
                 'bad2-c',
             ),
         ).toThrow(/together/);
+    });
+
+    it('co-rendered forms share no input name (journey strict-locator guard)', () => {
+        const html = renderSmallcasePpfNpsWorkspaceHtml({
+            accountRecords: [{ id: 'r1', schemeLabel: 'ppf', linkedHoldingId: 'holding-ppf' }],
+            recordedHoldings,
+        });
+        const names = [...html.matchAll(/ name="([^"]+)"/g)].map((m) => m[1]);
+        expect(names.length).toBeGreaterThan(0);
+        expect(new Set(names).size).toBe(names.length);
     });
 
     it('no statutory fields in create/entry surfaces', () => {

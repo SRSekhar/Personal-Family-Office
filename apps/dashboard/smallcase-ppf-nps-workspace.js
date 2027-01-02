@@ -481,11 +481,11 @@ export function renderCreateAccountRecordFormHtml(recordedHoldings = []) {
         <label>Statement as of (YYYY-MM-DD, blank = as-of not recorded)
             <input name="statementAsOf" type="text" value=""></label>
         <label>First contribution date (YYYY-MM-DD, optional)
-            <input name="contributionDate" type="text" value=""></label>
+            <input name="firstContributionDate" type="text" value=""></label>
         <label>First contribution amount (₹, optional)
-            <input name="contributionAmount" type="text" inputmode="decimal" value=""></label>
+            <input name="firstContributionAmount" type="text" inputmode="decimal" value=""></label>
         <label>First contribution source note (optional)
-            <input name="contributionSourceNote" type="text" value=""></label>
+            <input name="firstContributionSourceNote" type="text" value=""></label>
         <button type="submit">Record PPF / NPS account</button>
         <div data-create-account-output aria-live="polite"></div>
     </form>`;
@@ -530,9 +530,9 @@ export function parseCreateAccountRecordForm(raw, recordedHoldings = [], recordI
         );
     }
     const contribution = parseOptionalContribution(
-        rawText(raw?.contributionDate),
-        rawText(raw?.contributionAmount),
-        rawText(raw?.contributionSourceNote),
+        rawText(raw?.firstContributionDate),
+        rawText(raw?.firstContributionAmount),
+        rawText(raw?.firstContributionSourceNote),
         contributionId,
         'first contribution',
     );
@@ -562,12 +562,12 @@ export function renderAddContributionFormHtml(accountRecords = []) {
             <select name="accountRecordId" required>
                 <option value="" selected>Choose…</option>${options}
             </select></label>
-        <label>Contribution date (YYYY-MM-DD)
-            <input name="contributionDate" type="text" value="" required></label>
-        <label>Contribution amount (₹)
-            <input name="contributionAmount" type="text" inputmode="decimal" value="" required></label>
-        <label>Contribution source note
-            <input name="contributionSourceNote" type="text" value="" required></label>
+        <label>Added contribution date (YYYY-MM-DD)
+            <input name="addedContributionDate" type="text" value="" required></label>
+        <label>Added contribution amount (₹)
+            <input name="addedContributionAmount" type="text" inputmode="decimal" value="" required></label>
+        <label>Added contribution source note
+            <input name="addedContributionSourceNote" type="text" value="" required></label>
         <button type="submit">Add contribution</button>
         <div data-add-contribution-output aria-live="polite"></div>
     </form>`;
@@ -579,9 +579,9 @@ export function parseAddContributionForm(raw, contributionId) {
         throw new Error('cannot compute — missing account record.');
     }
     const contribution = parseOptionalContribution(
-        rawText(raw?.contributionDate),
-        rawText(raw?.contributionAmount),
-        rawText(raw?.contributionSourceNote),
+        rawText(raw?.addedContributionDate),
+        rawText(raw?.addedContributionAmount),
+        rawText(raw?.addedContributionSourceNote),
         contributionId,
         'contribution',
     );
@@ -724,9 +724,9 @@ function wireCreateAccountRecordForm(root, options) {
             'schemeLabel',
             'linkedHoldingId',
             'statementAsOf',
-            'contributionDate',
-            'contributionAmount',
-            'contributionSourceNote',
+            'firstContributionDate',
+            'firstContributionAmount',
+            'firstContributionSourceNote',
         ]) {
             raw[name] = form.elements[name]?.value ?? '';
         }
@@ -764,9 +764,9 @@ function wireAddContributionForm(root, options) {
         const raw = {};
         for (const name of [
             'accountRecordId',
-            'contributionDate',
-            'contributionAmount',
-            'contributionSourceNote',
+            'addedContributionDate',
+            'addedContributionAmount',
+            'addedContributionSourceNote',
         ]) {
             raw[name] = form.elements[name]?.value ?? '';
         }
