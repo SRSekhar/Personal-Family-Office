@@ -210,6 +210,13 @@ export function validateWorkspacePayload(payload, options = {}) {
             ...(validated.smallcasePpfNpsRecords === undefined
                 ? {}
                 : { smallcasePpfNpsRecords: validated.smallcasePpfNpsRecords }),
+            // Optional v16 collection (WP30-12-B): owner-entered
+            // coverage-gap inputs; absence preserved, presence was
+            // strict-validated by validateBackupPayload, so it must
+            // be stored, not silently dropped on save/restore.
+            ...(validated.coverageGapInputs === undefined
+                ? {}
+                : { coverageGapInputs: validated.coverageGapInputs }),
             ...(validated.excludedCollections === undefined
                 ? {}
                 : { excludedCollections: validated.excludedCollections }),
@@ -943,7 +950,7 @@ export const WORKSPACE_OPTIONAL_COLLECTION_KEYS = ['investmentLedgerImportSessio
     'insurancePolicies', 'estateNominations', 'familyObligations', 'illiquidAssets',
     'instrumentClassifications', 'consolidatedFamilyWealthRecords', 'aiResearchRecords',
     'aiProviderSelection', 'marketIntelligenceRecords', 'fireSimulationRecords', 'restoreDrillRecord',
-    'smallcasePpfNpsRecords', 'excludedCollections'];
+    'smallcasePpfNpsRecords', 'coverageGapInputs', 'excludedCollections'];
 
 /** Per-collection record counts; null when a collection is absent. */
 export function workspaceCollectionCounts(payload) {
@@ -979,7 +986,12 @@ export function workspaceCollectionCounts(payload) {
                                         ? value.baskets.length
                                             + (value.accountRecords?.length ?? 0)
                                             + (value.savedWhatIfRuns?.length ?? 0)
-                                        : null;
+                                        // coverageGapInputs is one
+                                        // owner-inputs document,
+                                        // counted as 1 when present.
+                                        : Array.isArray(value?.earmarkedAssetIds)
+                                            ? 1
+                                            : null;
     }
     return counts;
 }
@@ -1712,7 +1724,12 @@ export class WorkspaceDatabase {
                     // present, so the tripwire is unchanged otherwise.
                     ...(payload.smallcasePpfNpsRecords === undefined
                         ? {}
-                        : { smallcasePpfNpsRecords: workspaceCollectionCounts(payload).smallcasePpfNpsRecords })
+                        : { smallcasePpfNpsRecords: workspaceCollectionCounts(payload).smallcasePpfNpsRecords }),
+                    // Optional, absent-preserved: only counted when
+                    // present, so the tripwire is unchanged otherwise.
+                    ...(payload.coverageGapInputs === undefined
+                        ? {}
+                        : { coverageGapInputs: workspaceCollectionCounts(payload).coverageGapInputs })
                 }
             };
         } catch (error) {

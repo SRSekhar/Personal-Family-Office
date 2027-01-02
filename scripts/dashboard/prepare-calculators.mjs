@@ -32,6 +32,10 @@ const copies = [
         'Xirr.js',
         'InvestmentPerformanceMath.js',
         'InvestmentDrawdownMath.js',
+        // WP30-12-B: canonical coverage-gap analyzer for the
+        // dashboard workspace; its only package dependency is the
+        // FigureProvenance vocabulary copied below.
+        'CoverageGap.js',
     ].map((name) => [resolve(source, name), resolve(destination, name)]),
     [resolve(analyticsSource, 'RiskAnalysis.js'), resolve(analyticsDestination, 'RiskAnalysis.js')],
     [

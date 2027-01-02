@@ -711,3 +711,72 @@ describe('smallcasePpfNpsRecords threading (WP30-07)', () => {
         expect(backup.collectionCounts.smallcasePpfNpsRecords).toBeUndefined();
     });
 });
+
+describe('coverageGapInputs threading (WP30-12-B)', () => {
+    const inputs = {
+        needs: {
+            incomeReplacementAnnualPaise: 120000000,
+            incomeReplacementYears: 10,
+            outstandingLiabilitiesPaise: null,
+            goalEducationProvisionsPaise: 0,
+            finalExpensesPaise: 20000000,
+        },
+        ownerHealthTargetPaise: 50000000,
+        earmarkedAssetIds: ['asset-fd'],
+    };
+
+    it('validates, stores, counts, backs up, previews and preserve-restores the collection', async () => {
+        const { database } = await createDatabase();
+        const payload = richPayload({ coverageGapInputs: inputs });
+        const validated = validateBackupPayload(payload, 'INR');
+        expect(validated.includesCoverageGapInputs).toBe(true);
+        expect(validated.coverageGapInputs).toEqual(inputs);
+        const summary = summarizeValidatedBackup(validated);
+        expect(summary.coverageGapNeedsLinesEntered).toBe(4);
+        expect(summary.coverageGapEarmarkedAssetCount).toBe(1);
+        expect(summary.coverageGapHealthTargetSet).toBe(true);
+
+        database.saveWorkspace(payload, null);
+        expect(database.getWorkspace().payload.coverageGapInputs).toEqual(inputs);
+        expect(workspaceCollectionCounts(database.getWorkspace().payload).coverageGapInputs).toBe(1);
+        const candidate = validateRestoreCandidate(payload);
+        expect(candidate.ok).toBe(true);
+        expect(candidate.collectionCounts.coverageGapInputs).toBe(1);
+
+        const backup = await database.createOnlineBackup();
+        expect(backup.collectionCounts.coverageGapInputs).toBe(1);
+
+        const older = richPayload();
+        const before = database.getWorkspace();
+        const restored = database.restoreWorkspace(
+            older, familyRecordFor(database, older), before.updatedAt);
+        expect(restored.collectionCounts.coverageGapInputs).toBe(1);
+        expect(database.getWorkspace().payload.coverageGapInputs).toEqual(inputs);
+    });
+
+    it('fails closed on present-but-invalid collections and preserves the stored one', async () => {
+        const { database } = await createDatabase();
+        database.saveWorkspace(richPayload({ coverageGapInputs: inputs }), null);
+        const current = database.getWorkspace();
+        for (const bad of [null, { ...inputs, extra: true },
+            { ...inputs, ownerHealthTargetPaise: -1 },
+            { ...inputs, earmarkedAssetIds: ['asset-fd', 'asset-fd'] },
+            { needs: inputs.needs }]) {
+            expect(() => database.saveWorkspace(
+                richPayload({ coverageGapInputs: bad }), current.updatedAt))
+                .toThrow(/coverage-gap inputs/);
+        }
+        expect(database.getWorkspace().payload.coverageGapInputs).toEqual(inputs);
+    });
+
+    it('absent collection stays absent (older payloads round-trip unchanged)', async () => {
+        const { database } = await createDatabase();
+        const payload = richPayload();
+        expect(validateBackupPayload(payload, 'INR').includesCoverageGapInputs).toBeUndefined();
+        database.saveWorkspace(payload, null);
+        expect(database.getWorkspace().payload.coverageGapInputs).toBeUndefined();
+        expect(workspaceCollectionCounts(database.getWorkspace().payload).coverageGapInputs).toBeNull();
+        const backup = await database.createOnlineBackup();
+        expect(backup.collectionCounts.coverageGapInputs).toBeUndefined();
+    });
+});

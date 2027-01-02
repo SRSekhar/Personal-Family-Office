@@ -31,6 +31,7 @@ import { labRecordCount, parseLabRecords, parseLabRecordsForRestore } from './ma
 import { parseFireSimulationRecords } from './fire-simulation-records.js';
 import { parseRestoreDrillRecord } from './restore-drill-record.js';
 import { validateSmallcasePpfNpsRecords } from './smallcase-ppf-nps.js';
+import { validateCoverageGapInputs } from './coverage-gap.js';
 
 /**
  * Collections a workspace backup deliberately does not carry, with the
@@ -92,7 +93,8 @@ const BACKUP_VERSION_KEYS = {
         'accountConnections', 'accountSyncHistory', 'dashboardImportHistory', 'ledgerFindingEvidence',
         'insurancePolicies', 'estateNominations', 'familyObligations', 'illiquidAssets',
         'instrumentClassifications', 'consolidatedFamilyWealthRecords', 'aiResearchRecords', 'aiProviderSelection',
-        'marketIntelligenceRecords', 'fireSimulationRecords', 'restoreDrillRecord', 'smallcasePpfNpsRecords']
+        'marketIntelligenceRecords', 'fireSimulationRecords', 'restoreDrillRecord', 'smallcasePpfNpsRecords',
+        'coverageGapInputs']
 };
 
 function knownBackupKeys(schemaVersion) {
@@ -234,6 +236,22 @@ function validateOptionalSmallcasePpfNpsRecords(value) {
         return validateSmallcasePpfNpsRecords(value);
     } catch (error) {
         throw new Error(`The backup smallcase/PPF/NPS records are invalid: ${error instanceof Error ? error.message : String(error)} No records were imported.`, { cause: error });
+    }
+}
+
+function validateOptionalCoverageGapInputs(value) {
+    // Present-but-null/partial must not silently wipe the owner's
+    // needs lines, health target, or earmark selections on restore;
+    // absent preserves them. Present is strict-validated by the
+    // canonical calculator validator (blank lines stay null, never
+    // zero-filled).
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+        throw new Error('The backup coverage-gap inputs are invalid: a present collection must be an object. No records were imported.');
+    }
+    try {
+        return validateCoverageGapInputs(value);
+    } catch (error) {
+        throw new Error(`The backup coverage-gap inputs are invalid: ${error instanceof Error ? error.message : String(error)} No records were imported.`, { cause: error });
     }
 }
 
@@ -416,6 +434,14 @@ export function validateBackupPayload(payload, expectedCurrency, options = {}) {
     const smallcasePpfNpsRecords = payload.schemaVersion === 16 && payload.smallcasePpfNpsRecords !== undefined
         ? validateOptionalSmallcasePpfNpsRecords(payload.smallcasePpfNpsRecords)
         : undefined;
+    // WP30-12-B: owner-entered coverage-gap inputs (needs lines,
+    // health target, earmark selections) are an optional v16
+    // collection. Absent preserves existing inputs; present is
+    // strict-validated. Shell export/restore wiring in app.js is
+    // WP30-12-C.
+    const coverageGapInputs = payload.schemaVersion === 16 && payload.coverageGapInputs !== undefined
+        ? validateOptionalCoverageGapInputs(payload.coverageGapInputs)
+        : undefined;
     return {
         // Provenance for the restore preview/drill: which schema and
         // currency this file carries and when it was exported. A
@@ -442,6 +468,7 @@ export function validateBackupPayload(payload, expectedCurrency, options = {}) {
         ...(fireSimulationRecords === undefined ? {} : { fireSimulationRecords }),
         ...(restoreDrillRecord === undefined ? {} : { restoreDrillRecord }),
         ...(smallcasePpfNpsRecords === undefined ? {} : { smallcasePpfNpsRecords }),
+        ...(coverageGapInputs === undefined ? {} : { coverageGapInputs }),
         records, goals, cashFlowEntries, budgets, historicalSnapshots, ...(investmentLedger ?? {}), ...(cashLedger ?? {}), ...(allocationPolicies ?? {}), ...(concentrationPolicies ?? {}), ...(exposureClassifications ?? {}), ...(exposurePolicies ?? {}), ...(drawdownSnapshots ?? {}), ...(drawdownCalendars ?? {}), ...(statementEvidence ?? {}), ...(familyRegistry ?? {}), ...(ledgerTemplates ?? {}), ...(ledgerPendingReview ?? {}), ...(ledgerReconciliationHistory ?? {}), ...(v16Collections ?? {}),
         includesGoals: [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16].includes(payload.schemaVersion), includesCashFlow, includesHistoricalSnapshots,
         ...(investmentLedger ? { includesInvestmentLedger: true } : {}),
@@ -478,7 +505,8 @@ export function validateBackupPayload(payload, expectedCurrency, options = {}) {
         ...(marketIntelligenceRecords !== undefined ? { includesMarketIntelligenceRecords: true } : {}),
         ...(fireSimulationRecords !== undefined ? { includesFireSimulationRecords: true } : {}),
         ...(restoreDrillRecord !== undefined ? { includesRestoreDrillRecord: true } : {}),
-        ...(smallcasePpfNpsRecords !== undefined ? { includesSmallcasePpfNpsRecords: true } : {})
+        ...(smallcasePpfNpsRecords !== undefined ? { includesSmallcasePpfNpsRecords: true } : {}),
+        ...(coverageGapInputs !== undefined ? { includesCoverageGapInputs: true } : {})
     };
 }
 
@@ -635,6 +663,12 @@ export function summarizeValidatedBackup(backup) {
             smallcaseBasketCount: backup.smallcasePpfNpsRecords.baskets.length,
             ppfNpsAccountRecordCount: backup.smallcasePpfNpsRecords.accountRecords.length,
             savedWhatIfRunCount: backup.smallcasePpfNpsRecords.savedWhatIfRuns.length
+        } : {}),
+        ...(backup.includesCoverageGapInputs === true ? { includesCoverageGapInputs: true,
+            coverageGapNeedsLinesEntered: Object.values(backup.coverageGapInputs.needs)
+                .filter((value) => value !== null).length,
+            coverageGapEarmarkedAssetCount: backup.coverageGapInputs.earmarkedAssetIds.length,
+            coverageGapHealthTargetSet: backup.coverageGapInputs.ownerHealthTargetPaise !== null
         } : {}),
         ...(Array.isArray(backup.excludedCollections) ? { excludedCollections: backup.excludedCollections } : {}),
         ...(backup.includesInvestmentLedger === true ? {
