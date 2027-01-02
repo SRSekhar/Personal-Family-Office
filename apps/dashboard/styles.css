@@ -692,3 +692,75 @@ body{background:linear-gradient(180deg,#f7f9f6 0,#f3f6f2 340px,var(--pfo-color-b
 .research-screening-workspace th,.research-screening-workspace td{border-bottom:1px solid var(--pfo-color-line);padding:8px;text-align:left;vertical-align:top;overflow-wrap:anywhere}
 .research-screening-workspace .rs-error{color:var(--pfo-color-danger)}
 @media(max-width:680px){.research-screening-panel{padding:16px}}
+
+/* WP30-05B-4 goal earmarking mount: container + the workspace's
+   scoped rules, token-only, mirroring
+   GOAL_EARMARKING_WORKSPACE_CSS in goal-earmarking-workspace.js,
+   pinned by its test (CSP blocks injected style elements). */
+.goal-earmarking-panel{margin-top:17px;padding:22px;min-width:0;overflow-wrap:anywhere}
+#goal-earmarking-host{min-width:0;max-width:100%}
+.goal-earmarking-workspace{box-sizing:border-box;max-width:100%;color:var(--pfo-color-ink);font-family:var(--pfo-font-family);overflow-wrap:anywhere}
+.goal-earmarking-workspace *{box-sizing:border-box}
+.goal-earmarking-workspace .ge-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:12px}
+.goal-earmarking-workspace label{display:grid;gap:4px;font-size:12px;color:var(--pfo-color-muted)}
+.goal-earmarking-workspace input,.goal-earmarking-workspace select{width:100%;max-width:100%;min-height:40px;padding:8px;border:1px solid var(--pfo-color-line-strong);border-radius:var(--pfo-radius-medium);background:var(--pfo-color-panel);color:var(--pfo-color-ink);font:inherit}
+.goal-earmarking-workspace :focus-visible{outline:3px solid var(--pfo-color-focus-ring);outline-offset:2px}
+.goal-earmarking-workspace button{min-height:40px;padding:8px 16px;border:1px solid var(--pfo-color-accent);border-radius:var(--pfo-radius-medium);background:var(--pfo-color-accent-soft);color:var(--pfo-color-ink);font:inherit;cursor:pointer}
+.goal-earmarking-workspace fieldset{border:1px solid var(--pfo-color-line);border-radius:var(--pfo-radius-large);padding:16px;margin:16px 0;min-width:0}
+.goal-earmarking-workspace .ge-note{color:var(--pfo-color-muted)}
+.goal-earmarking-workspace .ge-status{display:inline-block;padding:2px 8px;border:1px solid var(--pfo-color-line-strong);border-radius:var(--pfo-radius-medium);font-weight:700}
+.goal-earmarking-workspace .ge-status-unknown,.goal-earmarking-workspace .ge-conflict-badge{background:var(--pfo-color-warning-soft);border-style:dotted}
+.goal-earmarking-workspace .ge-table-wrap{overflow-x:auto;max-width:100%}
+.goal-earmarking-workspace table{border-collapse:collapse;width:100%}
+.goal-earmarking-workspace th,.goal-earmarking-workspace td{border-bottom:1px solid var(--pfo-color-line);padding:8px;text-align:left;vertical-align:top}
+.goal-earmarking-workspace .ge-error{color:var(--pfo-color-danger)}
+.goal-earmarking-workspace .ge-card{border:1px solid var(--pfo-color-line);border-radius:var(--pfo-radius-large);padding:16px;margin:16px 0}
+@media(max-width:680px){.goal-earmarking-panel{padding:16px}}
+
+/* WP30-05B-5 scenario lab mount: container + scoped rules,
+   token-only, mirroring SCENARIO_LAB_CSS in
+   scenario-lab-workspace.js, pinned by its test. */
+.scenario-lab-panel{margin-top:17px;padding:22px;min-width:0;overflow-wrap:anywhere}
+#scenario-lab-host{min-width:0;max-width:100%}
+.scenario-lab-workspace { color: var(--pfo-color-ink); font-family: var(--pfo-font-family); max-width: 100%; box-sizing: border-box; }
+.scenario-lab-workspace *, .scenario-lab-workspace *::before, .scenario-lab-workspace *::after { box-sizing: border-box; }
+.scenario-lab-workspace fieldset { border: 1px solid var(--pfo-color-line); border-radius: var(--pfo-radius-medium); margin: 0 0 16px; padding: 12px; min-width: 0; }
+.scenario-lab-workspace legend { font-weight: 700; padding: 0 4px; }
+.scenario-lab-workspace label { display: block; margin: 0 0 10px; color: var(--pfo-color-ink-soft); overflow-wrap: anywhere; }
+.scenario-lab-workspace input, .scenario-lab-workspace select { display: block; width: 100%; max-width: 100%; margin-top: 4px; padding: 8px; min-height: 40px; border: 1px solid var(--pfo-color-line-strong); border-radius: var(--pfo-radius-small); background: var(--pfo-color-panel); color: var(--pfo-color-ink); }
+.scenario-lab-workspace input[type="radio"] { display: inline-block; width: auto; min-height: 0; margin: 0 6px 0 0; }
+.scenario-lab-workspace button { min-height: 40px; padding: 8px 14px; margin: 0 8px 8px 0; border: 1px solid var(--pfo-color-line-strong); border-radius: var(--pfo-radius-small); background: var(--pfo-color-panel); color: var(--pfo-color-ink); cursor: pointer; }
+.scenario-lab-workspace button:disabled { opacity: 0.55; cursor: not-allowed; }
+.scenario-lab-workspace button.scenario-lab-run { background: var(--pfo-color-accent); border-color: var(--pfo-color-accent-dark); color: var(--pfo-color-on-accent); font-weight: 700; }
+.scenario-lab-workspace :focus-visible { outline: 3px solid var(--pfo-color-focus-ring); outline-offset: 2px; }
+.scenario-lab-workspace .scenario-lab-note { color: var(--pfo-color-muted); overflow-wrap: anywhere; }
+.scenario-lab-workspace .scenario-lab-error { border: 1px solid var(--pfo-color-danger); background: var(--pfo-color-danger-soft); color: var(--pfo-color-ink); border-radius: var(--pfo-radius-small); padding: 10px 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.scenario-lab-workspace .scenario-lab-table-scroll { overflow-x: auto; max-width: 100%; border: 1px solid var(--pfo-color-line); border-radius: var(--pfo-radius-medium); }
+.scenario-lab-workspace table { border-collapse: collapse; min-width: 100%; }
+.scenario-lab-workspace th, .scenario-lab-workspace td { border-bottom: 1px solid var(--pfo-color-line); padding: 8px 10px; text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+.scenario-lab-workspace thead th { background: var(--pfo-color-panel-soft); }
+.scenario-lab-workspace .scenario-lab-panel { border: 1px solid var(--pfo-color-line); border-radius: var(--pfo-radius-medium); padding: 12px; margin: 0 0 16px; background: var(--pfo-color-panel); }
+@media(max-width:680px){.scenario-lab-panel{padding:16px}}
+
+/* WP30-05B-6 smallcase/PPF/NPS mount container, token-only. */
+.smallcase-panel{margin-top:17px;padding:22px;min-width:0;overflow-wrap:anywhere}
+#smallcase-ppf-nps-host{min-width:0;max-width:100%}
+.smallcase-panel table{display:block;overflow-x:auto;max-width:100%;border-collapse:collapse}
+.smallcase-panel th,.smallcase-panel td{border-bottom:1px solid var(--pfo-color-line);padding:8px;text-align:left;vertical-align:top;overflow-wrap:anywhere}
+.smallcase-panel label{display:grid;gap:4px;margin:8px 0;color:var(--pfo-color-muted)}
+.smallcase-panel input,.smallcase-panel select{width:100%;max-width:100%;min-height:40px;padding:8px;border:1px solid var(--pfo-color-line-strong);border-radius:var(--pfo-radius-medium);background:var(--pfo-color-panel);color:var(--pfo-color-ink);font:inherit}
+.smallcase-panel button{min-height:40px;padding:8px 16px;border:1px solid var(--pfo-color-accent);border-radius:var(--pfo-radius-medium);background:var(--pfo-color-accent-soft);color:var(--pfo-color-ink);font:inherit;cursor:pointer}
+.smallcase-panel :focus-visible{outline:3px solid var(--pfo-color-focus-ring);outline-offset:2px}
+@media(max-width:680px){.smallcase-panel{padding:16px}}
+
+/* WP30-12C coverage-gap mount container, token-only. */
+.coverage-gap-panel{margin-top:17px;padding:22px;min-width:0;overflow-wrap:anywhere}
+#coverage-gap-host{min-width:0;max-width:100%}
+.coverage-gap-panel table{display:block;overflow-x:auto;max-width:100%;border-collapse:collapse}
+.coverage-gap-panel th,.coverage-gap-panel td{border-bottom:1px solid var(--pfo-color-line);padding:8px;text-align:left;vertical-align:top;overflow-wrap:anywhere}
+.coverage-gap-panel label{display:grid;gap:4px;margin:8px 0;color:var(--pfo-color-muted)}
+.coverage-gap-panel input{max-width:100%;min-height:40px;padding:8px;border:1px solid var(--pfo-color-line-strong);border-radius:var(--pfo-radius-medium);background:var(--pfo-color-panel);color:var(--pfo-color-ink);font:inherit}
+.coverage-gap-panel input[type="checkbox"]{min-height:auto}
+.coverage-gap-panel button{min-height:40px;padding:8px 16px;border:1px solid var(--pfo-color-accent);border-radius:var(--pfo-radius-medium);background:var(--pfo-color-accent-soft);color:var(--pfo-color-ink);font:inherit;cursor:pointer}
+.coverage-gap-panel :focus-visible{outline:3px solid var(--pfo-color-focus-ring);outline-offset:2px}
+@media(max-width:680px){.coverage-gap-panel{padding:16px}}
