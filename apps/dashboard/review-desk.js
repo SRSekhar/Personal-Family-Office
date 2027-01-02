@@ -64,20 +64,27 @@ byId('review-committee').onclick = () => show(async parent => {
 });
 
 async function jobs(parent) {
-    const [{ jobs: entries }, { runs }, timerState, { runs: deadLetter }] = await Promise.all([
+    const [jobsState, runsState, timerState, deadLetterState] = await Promise.all([
         api('automation/jobs'), api('automation/runs'),
         api('automation/timer'), api('automation/dead-letter'),
     ]);
+    // Guard every scalar/array before use: a malformed surface
+    // renders as not recorded / cannot compute, never "undefined".
+    const entries = Array.isArray(jobsState?.jobs) ? jobsState.jobs : [];
+    const runs = Array.isArray(runsState?.runs) ? runsState.runs : [];
+    const deadLetter = Array.isArray(deadLetterState?.runs) ? deadLetterState.runs : [];
     // N8 review desk (D-N8 A): ages only — no freshness verdict or
     // invented threshold — plus pause/resume and manual tick over
     // the existing WP30-17B routes. No new serve route: last/next/
     // missed/refused/pause state, dead-letter and job pause/resume
     // are all readable/actionable through existing surfaces.
     const now = new Date().toISOString();
-    const timer = timerState.timer;
-    if (!timer) {
+    const timer = timerState?.timer;
+    if (!timer || typeof timer !== 'object') {
+        const startError = typeof timerState?.timerStartError === 'string'
+            && timerState.timerStartError.trim() ? timerState.timerStartError : null;
         line(parent, 'Automation timer: cannot compute — timer status unavailable'
-            + (timerState.timerStartError ? ' (' + timerState.timerStartError + ')' : '') + '.');
+            + (startError ? ' (' + startError + ')' : '') + '.');
     } else {
         for (const text of automationTimerLines(timer, now)) line(parent, text);
         if (timer.state === 'running') {
@@ -99,8 +106,9 @@ async function jobs(parent) {
     line(parent, 'Manual tick runs due jobs now through the same guard.', 'Run manual tick now',
         () => show(async detail => {
             const { tick } = await api('automation/tick', {});
-            line(detail, 'Manual tick complete: ' + tick.executedRunIds.length + ' executed, '
-                + tick.skippedRunIds.length + ' skipped.');
+            const count = value => (Array.isArray(value) ? value.length : 'unknown');
+            line(detail, 'Manual tick complete: ' + count(tick?.executedRunIds) + ' executed, '
+                + count(tick?.skippedRunIds) + ' skipped.');
             await jobs(detail);
         }));
     if (!deadLetter.length) line(parent, 'Dead-letter runs: none.');
@@ -108,14 +116,15 @@ async function jobs(parent) {
     if (!entries.length) line(parent, 'No automation jobs configured.');
     for (const entry of entries) {
         const label = automationJobLine(entry, now);
-        const jobId = entry.definition.jobId;
-        if (entry.status === 'active') {
+        const jobId = typeof entry?.definition?.jobId === 'string'
+            && entry.definition.jobId.trim() ? entry.definition.jobId : null;
+        if (jobId && entry.status === 'active') {
             line(parent, label, 'Pause job', () => show(async detail => {
                 await api('automation/jobs/' + encodeURIComponent(jobId) + '/pause', {});
                 line(detail, 'Paused ' + jobId);
                 await jobs(detail);
             }));
-        } else if (entry.status === 'paused') {
+        } else if (jobId && entry.status === 'paused') {
             line(parent, label, 'Resume job', () => show(async detail => {
                 await api('automation/jobs/' + encodeURIComponent(jobId) + '/resume', {});
                 line(detail, 'Resumed ' + jobId);
@@ -124,9 +133,9 @@ async function jobs(parent) {
         } else {
             line(parent, label);
         }
-        const jobRuns = runs.filter(r => r.jobId === jobId);
+        const jobRuns = jobId ? runs.filter(r => r?.jobId === jobId) : [];
         if (!jobRuns.length) {
-            line(parent, 'No runs recorded for ' + jobId
+            line(parent, 'No runs recorded for ' + (jobId ?? 'job not recorded')
                 + ' — last-run age unknown, not zero.');
         }
         for (const run of jobRuns) line(parent, automationRunLine(run, now));
