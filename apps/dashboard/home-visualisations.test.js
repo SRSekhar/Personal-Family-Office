@@ -132,12 +132,22 @@ describe('home visualisation wiring (Mission R Day 9 slice A)', () => {
         // became 60 / 60 when the duplicate #import-management
         // item was dropped; no route hash changed. WP30-05B-2
         // provenance mount: 61 / 61 (one new route, asserted);
-        // WP30-05B-3 screening mount: 62 / 62.
+        // WP30-05B-3 screening mount: 62 / 62;
+        // WP30-05B-4 goal earmarking mount: 63 / 63;
+        // WP30-05B-5 scenario lab mount: 64 / 64;
+        // WP30-05B-6 smallcase mount: 65 / 65;
+        // WP30-12C coverage-gap wiring: 66 / 66;
+        // WP30-15C context-pack mount: 67 / 67.
         const navHrefs = [...html.matchAll(/class="nav-item[^"]*" href="([^"]+)"/g)]
             .map((match) => match[1]);
-        expect(navHrefs).toHaveLength(62);
-        expect(new Set(navHrefs).size).toBe(62);
+        expect(navHrefs).toHaveLength(67);
+        expect(new Set(navHrefs).size).toBe(67);
         expect(navHrefs).toContain('#research-screening');
         expect(navHrefs).toContain('#figure-provenance');
+        expect(navHrefs).toContain('#goal-earmarking');
+        expect(navHrefs).toContain('#scenario-lab');
+        expect(navHrefs).toContain('#smallcase-ppf-nps');
+        expect(navHrefs).toContain('#coverage-gap');
+        expect(navHrefs).toContain('#context-pack');
     });
 });

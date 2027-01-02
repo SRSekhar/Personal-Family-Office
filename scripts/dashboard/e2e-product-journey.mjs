@@ -43,6 +43,33 @@
  *      shown, not-a-recommendation rendered), then an
  *      all-or-nothing batch refusal with no partial results, and
  *      320/375px containment. No dialog is opened.
+ *   2G. Goal earmarking (WP30-05B-4) — empty form (nothing
+ *      prefilled), one synthetic goal/asset/earmark analysed
+ *      through the real route with an unknown contribution plan
+ *      (unknown is not zero), conflicts section rendered, nothing
+ *      saved, and 320/375px containment. No dialog is opened.
+ *   2L. Scenario lab (WP30-05B-5) — every base field blank (no
+ *      prefilled return/inflation), two identical synthetic
+ *      scenarios compared through the real route (exact-zero
+ *      delta, caller order, disclosures + disclaimer visible),
+ *      and 320/375px containment. No dialog is opened.
+ *   2K. Baskets, PPF & NPS (WP30-05B-6) — no baskets recorded,
+ *      what-if fields all blank with no preselected option, an
+ *      empty run refused naming the missing owner assumptions,
+ *      and 320/375px containment. No dialog is opened.
+ *   2W. Baskets/PPF/NPS wiring (WP30-07C) — seeded synthetic
+ *      basket renders drift with manual exclusion, an unmatched
+ *      NPS record is named cannot-compute, a filled what-if runs
+ *      and its saved run persists with owner assumptions.
+ *   2V. Coverage gap (WP30-12C) — blank needs lines cannot
+ *      compute naming the line, entered needs (explicit zeros)
+ *      produce the gap with formula beside it, excluded-policy
+ *      section present, no verdict, 320/375px containment.
+ *   2X. Chat context pack (WP30-15C, after step 4) — consent
+ *      surface reachable, export OFF with reason and disabled
+ *      export button even after preview + consent, literal L1
+ *      preview with redaction report, invalid reply quarantined,
+ *      320/375px containment. No dialog is opened.
  *   2B. Ledger seeding — the synthetic ledger is seeded from the
  *      family account ids step 2 created (the ledger account ids
  *      match the family account ids here only because the seed copies
@@ -164,16 +191,16 @@ const NAV_TARGETS = [
     '#asset-class-fixed-income-retirement', '#asset-class-real-estate', '#family-wealth', '#shared-ownership',
     '#investment-ledger', '#investment-cash-ledger', '#investment-allocation-workspace',
     '#investment-exposure-workspace', '#investment-exposure-policy-workspace',
-    '#investment-drawdown-calendar', '#investment-period-comparison', '#investment-performance', '#tax-lots',
+    '#investment-drawdown-calendar', '#investment-period-comparison', '#investment-performance', '#tax-lots', '#smallcase-ppf-nps',
     '#instrument-classification-workspace', '#research-screening',
-    '#fire-planner', '#fire-simulator', '#goal-tracker', '#cash-flow', '#loan-calculator', '#return-risk-analysis',
+    '#fire-planner', '#fire-simulator', '#goal-tracker', '#goal-earmarking', '#scenario-lab', '#cash-flow', '#loan-calculator', '#return-risk-analysis',
     '#growth-projection', '#cagr-calculator', '#tax-estimator', '#research',
     '#backtesting-datasets', '#backtesting-runs', '#backtesting-run-history', '#paper-portfolio',
     '#investment-statement-reconciliation', '#ledger-reconciliation-findings-log',
     '#ledger-correction-proposals', '#ledger-import-templates', '#ledger-import', '#ledger-pending-review',
     '#ledger-reconciliation-history', '#ledger-finding-evidence', '#investment-corporate-actions', '#investment-portfolio-snapshot', '#account-connections',
-    '#account-linking', '#import-management', '#obligations-register', '#illiquid-assets', '#planning',
-    '#portfolio-risk', '#monthly-report', '#reports', '#audit-backup', '#database-storage', '#settings',
+    '#account-linking', '#import-management', '#obligations-register', '#coverage-gap', '#illiquid-assets', '#planning',
+    '#portfolio-risk', '#monthly-report', '#reports', '#audit-backup', '#context-pack', '#database-storage', '#settings',
 ];
 
 // Synthetic ledger fixtures, seeded in step 2B from the family
@@ -1158,6 +1185,244 @@ try {
     await page.setViewportSize({ width: 1280, height: 720 });
     assertNoPageErrors(pageErrors, 'research screening mount');
 
+tracker.step('2G. goal earmarking mount');
+    // 2G. Goal earmarking (WP30-05B-4): the form starts empty, then
+    // one synthetic goal/asset/earmark runs through the real
+    // POST /api/v1/goals/earmarking/analyze route. The contribution
+    // plan is marked unknown (not zero) and cash flow left blank
+    // (unknown capacity), so missing stays distinct from zero.
+    await page.goto(baseUrl + '#goal-earmarking', { waitUntil: 'load' });
+    const earmarkingPanel = page.locator('#goal-earmarking');
+    await earmarkingPanel.getByText('No goals or earmarks are defined yet')
+        .waitFor({ timeout: 10000 });
+    assert.equal(await earmarkingPanel.locator('input').evaluateAll(
+        (inputs) => inputs.every((input) => input.value === '')), true,
+        'goal earmarking form starts with every field blank — no defaults');
+    assert.equal(await page.locator('.nav-item[href="#goal-earmarking"]').getAttribute('aria-current'), 'page');
+    await earmarkingPanel.locator('[data-field="asOfDate"]').fill('2027-01-01');
+    await earmarkingPanel.locator('[data-field="contributionPlan"]').selectOption('unknown');
+    const goalRow = earmarkingPanel.locator('[data-goal-row]');
+    await goalRow.locator('[data-field="id"]').fill('education');
+    await goalRow.locator('[data-field="name"]').fill('Education');
+    await goalRow.locator('[data-field="priority"]').selectOption('high');
+    await goalRow.locator('[data-field="targetAmount"]').fill('12000');
+    await goalRow.locator('[data-field="targetDate"]').fill('2028-01-01');
+    const assetRow = earmarkingPanel.locator('[data-asset-row]');
+    await assetRow.locator('[data-field="id"]').fill('mutual-fund');
+    await assetRow.locator('[data-field="value"]').fill('10000');
+    await assetRow.locator('[data-field="valuationBasis"]').fill('Statement value');
+    await assetRow.locator('[data-field="valuationAsOf"]').fill('2026-12-31');
+    const earmarkRow = earmarkingPanel.locator('[data-earmark-row]');
+    await earmarkRow.locator('[data-field="assetId"]').fill('mutual-fund');
+    await earmarkRow.locator('[data-field="goalId"]').fill('education');
+    await earmarkRow.locator('[data-field="claimKind"]').selectOption('basis-points');
+    await earmarkRow.locator('[data-field="basisPoints"]').fill('6000');
+    await earmarkingPanel.getByRole('button', { name: 'Analyse earmarking' }).click();
+    await earmarkingPanel.getByText('All conflicts').waitFor({ timeout: 10000 });
+    const earmarkingText = await earmarkingPanel.innerText();
+    assert.match(earmarkingText, /Education/);
+    assert.match(earmarkingText, /Assets and valuation provenance/);
+    assert.match(earmarkingText, /Analysis complete\. Nothing was saved\./);
+    for (const width of [375, 320]) {
+        await page.setViewportSize({ width, height: 800 });
+        assert.equal(await page.evaluate(() =>
+            globalThis.document.documentElement.scrollWidth
+                <= globalThis.document.documentElement.clientWidth + 1), true,
+            'no document horizontal overflow at ' + width + 'px on goal earmarking');
+        assert.equal(await earmarkingPanel.evaluate((node) =>
+            node.scrollWidth <= node.clientWidth + 1), true,
+            'goal earmarking panel does not overflow at ' + width + 'px');
+        assert.equal(await page.getByRole('button', { name: 'Menu', exact: true }).count(), 1,
+            'exactly one Menu toggle at ' + width + 'px');
+    }
+    await page.setViewportSize({ width: 1280, height: 720 });
+    assertNoPageErrors(pageErrors, 'goal earmarking mount');
+
+tracker.step('2L. scenario lab mount');
+    // 2L. Scenario lab (WP30-05B-5): base assumptions start blank;
+    // the journey enters its own synthetic assumptions and compares
+    // two identical scenarios, so the delta is exactly zero.
+    await page.goto(baseUrl + '#scenario-lab', { waitUntil: 'load' });
+    const scenarioPanel = page.locator('#scenario-lab');
+    await scenarioPanel.getByText('Nothing is prefilled by this workspace')
+        .waitFor({ timeout: 10000 });
+    assert.equal(await scenarioPanel.locator('[data-base-field]').evaluateAll(
+        (inputs) => inputs.every((input) => input.value === '')), true,
+        'scenario lab base fields start blank — no assumed return or inflation');
+    assert.equal(await page.locator('.nav-item[href="#scenario-lab"]').getAttribute('aria-current'), 'page');
+    const scenarioBase = {
+        asOfDate: '2027-01-01', currentAgeYears: '35', investableAssetsRupees: '5000000',
+        illiquidAssetsRupees: '0', liabilitiesRupees: '0', monthlyContributionRupees: '100000',
+        annualContributionGrowthPercent: '5', expectedAnnualReturnPercent: '10',
+        annualInflationPercent: '5', monthlyExpensesTodayRupees: '50000',
+        withdrawalRatePercent: '4', targetAgeYears: '50', lifeExpectancyAgeYears: '85',
+    };
+    for (const [field, value] of Object.entries(scenarioBase)) {
+        await scenarioPanel.locator('[data-base-field="' + field + '"]').fill(value);
+    }
+    const scenarioCards = scenarioPanel.locator('fieldset', { hasText: 'your name, your order' });
+    await scenarioCards.nth(0).locator('input').first().fill('Reference');
+    await scenarioCards.nth(1).locator('input').first().fill('Identical copy');
+    await scenarioCards.nth(1).locator('select').first().selectOption('unchanged');
+    await scenarioPanel.getByRole('button', { name: 'Compare scenarios' }).click();
+    await scenarioPanel.getByText('Comparison (caller order; not ranked)')
+        .waitFor({ timeout: 10000 });
+    const scenarioText = await scenarioPanel.innerText();
+    assert.ok(scenarioText.indexOf('Reference') < scenarioText.indexOf('Identical copy'),
+        'scenario columns render in caller order');
+    assert.match(scenarioText, /Disclosures/);
+    assert.match(scenarioText, /₹0/);
+    for (const width of [375, 320]) {
+        await page.setViewportSize({ width, height: 800 });
+        assert.equal(await page.evaluate(() =>
+            globalThis.document.documentElement.scrollWidth
+                <= globalThis.document.documentElement.clientWidth + 1), true,
+            'no document horizontal overflow at ' + width + 'px on scenario lab');
+        assert.equal(await scenarioPanel.evaluate((node) =>
+            node.scrollWidth <= node.clientWidth + 1), true,
+            'scenario lab panel does not overflow at ' + width + 'px');
+        assert.equal(await page.getByRole('button', { name: 'Menu', exact: true }).count(), 1,
+            'exactly one Menu toggle at ' + width + 'px');
+    }
+    await page.setViewportSize({ width: 1280, height: 720 });
+    assertNoPageErrors(pageErrors, 'scenario lab mount');
+
+tracker.step('2K. smallcase ppf nps mount');
+    // 2K. Baskets, PPF & NPS (WP30-05B-6): nothing recorded yet,
+    // and the what-if refuses an empty run naming every missing
+    // owner assumption instead of defaulting any rate or rule.
+    await page.goto(baseUrl + '#smallcase-ppf-nps', { waitUntil: 'load' });
+    const smallcasePanel = page.locator('#smallcase-ppf-nps');
+    await smallcasePanel.getByText('No baskets recorded.').waitFor({ timeout: 10000 });
+    assert.equal(await page.locator('.nav-item[href="#smallcase-ppf-nps"]').getAttribute('aria-current'), 'page');
+    assert.equal(await smallcasePanel.locator('[data-smallcase-ppf-nps-what-if] input').evaluateAll(
+        (inputs) => inputs.every((input) => input.value === '')), true,
+        'what-if fields start blank — no prefilled rate or amount');
+    assert.equal(await smallcasePanel.locator('[data-smallcase-ppf-nps-what-if] select').evaluateAll(
+        (selects) => selects.every((select) => select.value === '')), true,
+        'what-if selects start unchosen — nothing preselected');
+    // Empty run: native required-field validation blocks the submit
+    // (the parse-level refusal naming each missing assumption is
+    // unit-tested); no result is produced from blank assumptions.
+    await smallcasePanel.getByRole('button', { name: 'Run what-if' }).click();
+    assert.equal(await smallcasePanel.locator('[data-smallcase-ppf-nps-what-if]')
+        .evaluate((form) => form.checkValidity()), false,
+        'empty what-if cannot run — every assumption is required');
+    const smallcaseText = await smallcasePanel.innerText();
+    assert.match(smallcaseText, /owner assumption — not a statutory rate\/rule/);
+    assert.match(smallcaseText, /No saved what-if runs\./);
+    for (const width of [375, 320]) {
+        await page.setViewportSize({ width, height: 800 });
+        assert.equal(await page.evaluate(() =>
+            globalThis.document.documentElement.scrollWidth
+                <= globalThis.document.documentElement.clientWidth + 1), true,
+            'no document horizontal overflow at ' + width + 'px on baskets/PPF/NPS');
+        assert.equal(await smallcasePanel.evaluate((node) =>
+            node.scrollWidth <= node.clientWidth + 1), true,
+            'baskets panel does not overflow at ' + width + 'px');
+        assert.equal(await page.getByRole('button', { name: 'Menu', exact: true }).count(), 1,
+            'exactly one Menu toggle at ' + width + 'px');
+    }
+    await page.setViewportSize({ width: 1280, height: 720 });
+    assertNoPageErrors(pageErrors, 'smallcase ppf nps mount');
+
+tracker.step('2W. smallcase ppf nps wiring');
+    // 2W. WP30-07C wiring: seed the optional collection (synthetic),
+    // reload so the mount reads it, and verify drift/exclusion,
+    // the unmatched-record refusal, and saved-run persistence.
+    await page.evaluate(() => {
+        globalThis.localStorage.setItem('pfo-os.smallcase-ppf-nps.v1', JSON.stringify({
+            schemaVersion: 1,
+            baskets: [{
+                id: 'basket-1', name: 'Synthetic basket',
+                constituents: [
+                    { id: 'c-a', label: 'Synthetic A', targetWeightBasisPoints: 6000,
+                        sourceKind: 'recorded-holding', holdingId: 'holding-a',
+                        currentValuePaise: 70000, valueAsOf: '2027-01-01', valuationBasis: 'verified' },
+                    { id: 'c-b', label: 'Synthetic B', targetWeightBasisPoints: 4000,
+                        sourceKind: 'manual', currentValuePaise: 30000,
+                        valueAsOf: '2027-01-01', valuationBasis: 'manual-estimate' },
+                ],
+            }],
+            accountRecords: [{
+                id: 'nps-1', schemeLabel: 'nps', linkedHoldingId: 'holding-nps',
+                statementAsOf: null,
+                contributions: [{ id: 'k1', date: '2026-04-05', amountPaise: 100000,
+                    sourceNote: 'synthetic statement' }],
+            }],
+            savedWhatIfRuns: [],
+        }));
+    });
+    await page.reload({ waitUntil: 'load' });
+    await page.goto(baseUrl + '#smallcase-ppf-nps', { waitUntil: 'load' });
+    await smallcasePanel.getByText('Synthetic basket').waitFor({ timeout: 10000 });
+    const wiredText = await smallcasePanel.innerText();
+    assert.match(wiredText, /\+1000 bp/);
+    assert.match(wiredText, /excluded from wealth totals/);
+    assert.match(wiredText, /adds ₹0\.00 to wealth totals/);
+    assert.match(wiredText, /Cannot compute — NPS account record nps-1/);
+    const whatIf = {
+        openingBalance: '1000', openingBalanceAsOf: '2027-01-01',
+        contributionAmount: '100', startDate: '2027-01-31',
+        horizonMonths: '6', assumedAnnualRatePercent: '12',
+    };
+    for (const [name, value] of Object.entries(whatIf)) {
+        await smallcasePanel.locator('input[name="' + name + '"]').fill(value);
+    }
+    await smallcasePanel.locator('select[name="openingBalanceBasis"]').selectOption('owner-entered');
+    await smallcasePanel.locator('select[name="contributionFrequency"]').selectOption('monthly');
+    await smallcasePanel.locator('select[name="contributionTiming"]').selectOption('period-start');
+    await smallcasePanel.locator('select[name="creditingConvention"]').selectOption('quarterly');
+    await smallcasePanel.getByRole('button', { name: 'Run what-if' }).click();
+    await smallcasePanel.getByText(/Final value/).waitFor({ timeout: 10000 });
+    const savedRuns = await page.evaluate(() => JSON.parse(
+        globalThis.localStorage.getItem('pfo-os.smallcase-ppf-nps.v1')).savedWhatIfRuns);
+    assert.equal(savedRuns.length, 1, 'completed what-if run is saved');
+    assert.match(savedRuns[0].result.assumptionLabel, /owner assumption/);
+    assertNoPageErrors(pageErrors, 'smallcase ppf nps wiring');
+
+tracker.step('2V. coverage gap wiring');
+    // 2V. WP30-12C: blank needs lines are missing (not zero); the
+    // journey then enters its own needs with explicit zeros and
+    // checks the arithmetic gap and formula.
+    await page.goto(baseUrl + '#coverage-gap', { waitUntil: 'load' });
+    const coveragePanel = page.locator('#coverage-gap');
+    await coveragePanel.getByText('Coverage gap — owner-entered needs')
+        .waitFor({ timeout: 10000 });
+    assert.equal(await page.locator('.nav-item[href="#coverage-gap"]').getAttribute('aria-current'), 'page');
+    let coverageText = await coveragePanel.innerText();
+    assert.match(coverageText, /cannot compute/);
+    assert.match(coverageText, /Excluded policies/);
+    await coveragePanel.locator('input[name="incomeReplacementAnnual"]').fill('100000');
+    await coveragePanel.locator('input[name="incomeReplacementYears"]').fill('10');
+    await coveragePanel.locator('input[name="outstandingLiabilities"]').fill('0');
+    await coveragePanel.locator('input[name="goalEducationProvisions"]').fill('0');
+    await coveragePanel.locator('input[name="finalExpenses"]').fill('0');
+    await coveragePanel.getByRole('button', { name: 'Analyse coverage gap' }).click();
+    await coveragePanel.getByText(/Gap: ₹10,00,000\.00/).waitFor({ timeout: 10000 });
+    coverageText = await coveragePanel.innerText();
+    assert.match(coverageText, /Formula:/);
+    assert.equal(/adequately insured/i.test(coverageText), false,
+        'no adequacy verdict is rendered');
+    const savedCoverageInputs = await page.evaluate(() => JSON.parse(
+        globalThis.localStorage.getItem('pfo-os.coverage-gap-inputs.v1')));
+    assert.equal(savedCoverageInputs.needs.outstandingLiabilitiesPaise, 0,
+        'explicit zero needs line is saved as zero, distinct from blank');
+    for (const width of [375, 320]) {
+        await page.setViewportSize({ width, height: 800 });
+        assert.equal(await page.evaluate(() =>
+            globalThis.document.documentElement.scrollWidth
+                <= globalThis.document.documentElement.clientWidth + 1), true,
+            'no document horizontal overflow at ' + width + 'px on coverage gap');
+        assert.equal(await coveragePanel.evaluate((node) =>
+            node.scrollWidth <= node.clientWidth + 1), true,
+            'coverage gap panel does not overflow at ' + width + 'px');
+        assert.equal(await page.getByRole('button', { name: 'Menu', exact: true }).count(), 1,
+            'exactly one Menu toggle at ' + width + 'px');
+    }
+    await page.setViewportSize({ width: 1280, height: 720 });
+    assertNoPageErrors(pageErrors, 'coverage gap wiring');
+
     tracker.step('2B. ledger seeding');
     // 2B. Seed the ledger from the family account ids step 2 created,
     // so the snapshot can join ledger positions to family accounts.
@@ -1293,6 +1558,51 @@ try {
     assert.match(await page.locator('#net-worth').innerText(), /₹1,00,000/,
         'the imported record must replace the records and set the overview net worth');
     assertNoPageErrors(pageErrors, 'CSV import');
+
+tracker.step('2X. context pack mount export off');
+    // 2X. WP30-15C: mounted consent surface, export OFF (§9.4
+    // 1A/2A). Preview + consent must not enable export; the
+    // separate recorded owner enable action has not been taken.
+    await page.goto(baseUrl + '#context-pack', { waitUntil: 'load' });
+    const contextPackPanel = page.locator('#context-pack');
+    await contextPackPanel.getByText('Chat context pack (tier L1 aggregates only)')
+        .waitFor({ timeout: 10000 });
+    assert.equal(await page.locator('.nav-item[href="#context-pack"]').getAttribute('aria-current'), 'page');
+    let contextPackText = await contextPackPanel.innerText();
+    assert.match(contextPackText, /Export OFF/);
+    assert.match(contextPackText, /No packs exported yet\./);
+    const exportButton = contextPackPanel.getByRole('button', { name: 'Export previewed pack' });
+    assert.equal(await exportButton.isDisabled(), true, 'export button disabled while flag off');
+    await contextPackPanel.getByPlaceholder('e.g. Monthly review').fill('Monthly review');
+    await contextPackPanel.getByPlaceholder('Destination label (owner-attested)')
+        .fill('Owner chat subscription');
+    await contextPackPanel.getByRole('button', { name: 'Preview L1 pack' }).click();
+    await contextPackPanel.getByText(/pack hash/).waitFor({ timeout: 10000 });
+    contextPackText = await contextPackPanel.innerText();
+    assert.match(contextPackText, /Redaction report/);
+    assert.match(contextPackText, /Never-leaves scan passed\./);
+    assert.equal(contextPackText.includes('E2E Imported deposit'), false,
+        'record names never appear in the pack surface preview');
+    await contextPackPanel.locator('.context-pack-consent input[type="checkbox"]').check();
+    assert.equal(await exportButton.isDisabled(), true,
+        'preview + consent do not enable export while the flag is off');
+    await contextPackPanel.locator('.context-pack-import').fill('{"not":"a reply"}');
+    await contextPackPanel.getByRole('button', { name: 'Validate reply into review inbox' }).click();
+    await contextPackPanel.getByText(/quarantined/).first().waitFor({ timeout: 10000 });
+    for (const width of [375, 320]) {
+        await page.setViewportSize({ width, height: 800 });
+        assert.equal(await page.evaluate(() =>
+            globalThis.document.documentElement.scrollWidth
+                <= globalThis.document.documentElement.clientWidth + 1), true,
+            'no document horizontal overflow at ' + width + 'px on context pack');
+        assert.equal(await contextPackPanel.evaluate((node) =>
+            node.scrollWidth <= node.clientWidth + 1), true,
+            'context pack panel does not overflow at ' + width + 'px');
+        assert.equal(await page.getByRole('button', { name: 'Menu', exact: true }).count(), 1,
+            'exactly one Menu toggle at ' + width + 'px');
+    }
+    await page.setViewportSize({ width: 1280, height: 720 });
+    assertNoPageErrors(pageErrors, 'context pack mount export off');
 
     tracker.step('5A. template pending approve commit');
     // 5A. Template → pending → approve → commit. The candidate is a

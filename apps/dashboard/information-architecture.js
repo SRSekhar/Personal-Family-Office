@@ -12,7 +12,16 @@
  * unchanged, and WP30-05B-2 mounted the provenance workspace as
  * route 61 (`#figure-provenance`, under Home beside Net worth);
  * WP30-05B-3 mounted the screening workspace as route 62
- * (`#research-screening`, under Research), and
+ * (`#research-screening`, under Research); WP30-05B-4 mounted
+ * the goal earmarking workspace as route 63
+ * (`#goal-earmarking`, under Planning); WP30-05B-5 mounted
+ * the scenario lab workspace as route 64 (`#scenario-lab`,
+ * under Planning); WP30-05B-6 mounted the smallcase/PPF/NPS
+ * workspace as route 65 (`#smallcase-ppf-nps`, under Wealth);
+ * WP30-12C wired the coverage-gap workspace as route 66
+ * (`#coverage-gap`, under Protection & reports); WP30-15C
+ * mounted the context-pack consent surface as route 67
+ * (`#context-pack`, under Family & settings, export OFF), and
  * no destination is a dead end — each declares a default route
  * that is one of its own routes. `app.js` resolves the active
  * destination and breadcrumb through this registry; the tests pin
@@ -75,6 +84,7 @@ export const IA_DESTINATIONS = deepFreeze([
             ['investment-period-comparison', 'Historical comparison'],
             ['investment-performance', 'Investment returns'],
             ['tax-lots', 'Tax lots & gains'],
+            ['smallcase-ppf-nps', 'Baskets, PPF & NPS'],
         ]),
     },
     {
@@ -86,6 +96,8 @@ export const IA_DESTINATIONS = deepFreeze([
             ['fire-planner', 'FIRE planner'],
             ['fire-simulator', 'FIRE simulator'],
             ['goal-tracker', 'Goal tracker'],
+            ['goal-earmarking', 'Goal earmarking'],
+            ['scenario-lab', 'Scenario lab'],
             ['planning', 'Goals & budget plan'],
             ['cash-flow', 'Cash flow'],
             ['loan-calculator', 'Loan calculator'],
@@ -140,6 +152,7 @@ export const IA_DESTINATIONS = deepFreeze([
         defaultRoute: 'monthly-report',
         routes: routes([
             ['obligations-register', 'Insurance & obligations'],
+            ['coverage-gap', 'Coverage gap'],
             ['monthly-report', 'Monthly report'],
             ['reports', 'Reports'],
         ]),
@@ -152,6 +165,7 @@ export const IA_DESTINATIONS = deepFreeze([
         routes: routes([
             ['family-setup', 'Family setup'],
             ['audit-backup', 'Audit & backup'],
+            ['context-pack', 'Chat context pack'],
             ['settings', 'Settings & data'],
         ]),
     },
