@@ -569,12 +569,26 @@ export interface NotificationIntent {
     readonly detail: string;
 }
 
+/**
+ * Owner pause of the in-process timer (WP30-17B prep). Persisted in
+ * the same checksum-sealed store as jobs/runs/audit so pause survives
+ * restart and travels with the side-store backup/restore of
+ * `durable-automation.json`. Absent = not paused (legacy stores load
+ * unchanged, preserve-if-absent); a malformed record is corruption
+ * and is refused, never silently treated as unpaused.
+ */
+export interface DurableTimerPause {
+    readonly pausedAt: string;
+    readonly actor: string;
+}
+
 export interface DurableAutomationState {
     readonly version: 1;
     readonly jobs: readonly DurableJob[];
     readonly runs: readonly DurableRun[];
     readonly audit: readonly DurableAuditEntry[];
     readonly notifications: readonly NotificationIntent[];
+    readonly timerPause?: DurableTimerPause;
 }
 
 export interface DurableAutomationStore {
@@ -1014,7 +1028,33 @@ export function validateDurableAutomationState(raw: unknown): DurableAutomationS
         }
         return structuredClone(entry) as unknown as NotificationIntent;
     });
-    return { version: 1, jobs, runs, audit, notifications };
+    let timerPause: DurableTimerPause | undefined;
+    if (raw['timerPause'] !== undefined) {
+        const pause = raw['timerPause'];
+        if (!isRecord(pause)) {
+            corrupt('timerPause must be an object {pausedAt, actor}');
+        }
+        try {
+            requireCanonicalTimestamp(pause['pausedAt'], 'timerPause.pausedAt');
+        } catch {
+            corrupt('timerPause.pausedAt must be a canonical timestamp');
+        }
+        if (typeof pause['actor'] !== 'string' || pause['actor'].trim().length === 0) {
+            corrupt('timerPause.actor must be a non-empty string');
+        }
+        timerPause = {
+            pausedAt: pause['pausedAt'] as string,
+            actor: pause['actor'],
+        };
+    }
+    return {
+        version: 1,
+        jobs,
+        runs,
+        audit,
+        notifications,
+        ...(timerPause === undefined ? {} : { timerPause }),
+    };
 }
 
 export function createInMemoryDurableAutomationStore(
@@ -1179,6 +1219,19 @@ export interface DurableAutomation {
     listDeadLetter(): readonly DurableRun[];
     auditLog(): readonly DurableAuditEntry[];
     listNotifications(): readonly NotificationIntent[];
+    /** Persisted owner timer pause instant, or null when not paused. */
+    timerPausedAt(): string | null;
+    /**
+     * Persist/clear the owner timer pause (WP30-17B). Audited on
+     * transition only (`timer.paused` / `timer.resumed`); pausing an
+     * already-paused timer keeps the original instant, resuming a
+     * timer that is not paused is a no-op. Returns the pause instant
+     * now in force, or null.
+     */
+    setTimerPaused(
+        pausedAt: string | null,
+        options?: { actor?: string; at?: string },
+    ): string | null;
 }
 
 interface MutableJob {
@@ -1214,6 +1267,7 @@ interface MutableState {
     runs: MutableRun[];
     audit: DurableAuditEntry[];
     notifications: NotificationIntent[];
+    timerPause?: DurableTimerPause;
 }
 
 function frozenCopy<T>(value: T): T {
@@ -1317,6 +1371,7 @@ export function createDurableAutomation(options: DurableAutomationOptions): Dura
             })),
             audit: state.audit,
             notifications: state.notifications,
+            ...(state.timerPause === undefined ? {} : { timerPause: { ...state.timerPause } }),
         };
     }
 
@@ -1514,8 +1569,11 @@ export function createDurableAutomation(options: DurableAutomationOptions): Dura
         // replacing it. No await separates this check from the settlement.
         const currentRun = requireRun(runId);
         const currentAttempt = currentRun.attempts.at(-1);
-        if (currentRun.status !== 'running' || currentAttempt?.status !== 'running' ||
-            currentAttempt.attempt !== prepared.attemptNumber) {
+        if (
+            currentRun.status !== 'running' ||
+            currentAttempt?.status !== 'running' ||
+            currentAttempt.attempt !== prepared.attemptNumber
+        ) {
             return runSnapshot(currentRun);
         }
         const settled = transact(() => {
@@ -2145,6 +2203,50 @@ export function createDurableAutomation(options: DurableAutomationOptions): Dura
 
         listNotifications(): readonly NotificationIntent[] {
             return Object.freeze(state.notifications.map((entry) => frozenCopy(entry)));
+        },
+
+        timerPausedAt(): string | null {
+            return state.timerPause?.pausedAt ?? null;
+        },
+
+        setTimerPaused(pausedAt, pauseOptions = {}): string | null {
+            const actor = pauseOptions.actor ?? defaultActor;
+            if (pausedAt !== null) {
+                const at = timestamp(pausedAt);
+                if (state.timerPause !== undefined) {
+                    return state.timerPause.pausedAt;
+                }
+                return transact(() => {
+                    state.timerPause = { pausedAt: at, actor };
+                    appendAudit({
+                        at,
+                        actor,
+                        action: 'timer.paused',
+                        detail:
+                            'In-process automation timer paused by owner control; ' +
+                            'pause persists across restart until explicitly resumed. ' +
+                            'Manual tick remains available.',
+                    });
+                    return at;
+                });
+            }
+            if (state.timerPause === undefined) {
+                return null;
+            }
+            const at = timestamp(pauseOptions.at);
+            return transact(() => {
+                delete state.timerPause;
+                appendAudit({
+                    at,
+                    actor,
+                    action: 'timer.resumed',
+                    detail:
+                        'In-process automation timer resumed by owner control; ' +
+                        'cadence restarts from resume, missed instants are ' +
+                        'reported once per job, never burst-caught-up.',
+                });
+                return null;
+            });
         },
     };
 
