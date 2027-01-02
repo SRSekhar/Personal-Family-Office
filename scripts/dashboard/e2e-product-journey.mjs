@@ -36,6 +36,13 @@
  *      warning are visible without expanding anything, the
  *      drill-down opens/closes from the keyboard, and the panel
  *      does not overflow at 320/375px. No dialog is opened.
+ *   2S. Research screening (WP30-05B-3) — empty criteria builder
+ *      (no default set/threshold/version/universe), a synthetic
+ *      two-instrument run in caller order (pass beside a
+ *      zero-denominator missing, criteria version and limitations
+ *      shown, not-a-recommendation rendered), then an
+ *      all-or-nothing batch refusal with no partial results, and
+ *      320/375px containment. No dialog is opened.
  *   2B. Ledger seeding — the synthetic ledger is seeded from the
  *      family account ids step 2 created (the ledger account ids
  *      match the family account ids here only because the seed copies
@@ -158,7 +165,7 @@ const NAV_TARGETS = [
     '#investment-ledger', '#investment-cash-ledger', '#investment-allocation-workspace',
     '#investment-exposure-workspace', '#investment-exposure-policy-workspace',
     '#investment-drawdown-calendar', '#investment-period-comparison', '#investment-performance', '#tax-lots',
-    '#instrument-classification-workspace',
+    '#instrument-classification-workspace', '#research-screening',
     '#fire-planner', '#fire-simulator', '#goal-tracker', '#cash-flow', '#loan-calculator', '#return-risk-analysis',
     '#growth-projection', '#cagr-calculator', '#tax-estimator', '#research',
     '#backtesting-datasets', '#backtesting-runs', '#backtesting-run-history', '#paper-portfolio',
@@ -1076,6 +1083,80 @@ try {
     }
     await page.setViewportSize({ width: 1280, height: 720 });
     assertNoPageErrors(pageErrors, 'figure provenance mount');
+
+    tracker.step('2S. research screening mount');
+    // 2S. Research screening (WP30-05B-3): the builder starts empty
+    // (no default criteria set, threshold, version or universe),
+    // then a synthetic caller-ordered run: instrument A passes
+    // debt/equity, instrument B has an explicit zero equity
+    // denominator, which is missing — distinct from fail and zero.
+    await page.goto(baseUrl + '#research-screening', { waitUntil: 'load' });
+    const screeningPanel = page.locator('#research-screening');
+    await screeningPanel.getByText('No criteria are defined yet').waitFor({ timeout: 10000 });
+    assert.equal(await screeningPanel.locator('input').evaluateAll(
+        (inputs) => inputs.every((input) => input.value === '')), true,
+        'screening builder starts with every field blank — no defaults');
+    assert.equal(await screeningPanel.locator('select').evaluateAll(
+        (selects) => selects.every((select) => select.value === '')), true,
+        'screening builder starts with no metric or operator chosen');
+    assert.equal(await page.locator('.nav-item[href="#research-screening"]').getAttribute('aria-current'), 'page');
+    await screeningPanel.getByLabel('Criteria set name').fill('journey-screen');
+    await screeningPanel.getByLabel('Criteria set version (yours)').fill('3');
+    await screeningPanel.getByLabel('Criterion id').fill('leverage');
+    // Selects are located by data-field: a wrapping label's accessible
+    // name for a select includes the chosen option text, so an exact
+    // 'Metric' label match never resolves.
+    await screeningPanel.locator('[data-criterion-row] select[data-field="metric"]')
+        .selectOption('debt-to-equity');
+    await screeningPanel.locator('[data-criterion-row] select[data-field="operator"]')
+        .selectOption('at-most');
+    await screeningPanel.getByLabel('Threshold (metric units)').fill('1');
+    const fillInstrument = async (card, id, debt, equity) => {
+        await card.getByLabel('Instrument id (yours)').fill(id);
+        await card.getByLabel('As-of date and time').fill('2026-11-30T10:00');
+        await card.getByLabel('Source name for these figures').fill('Synthetic journey source');
+        await card.getByLabel('Source date and time').fill('2026-11-29T10:00');
+        await card.getByLabel('Total debt (paise)').fill(debt);
+        await card.getByLabel('Equity (paise)').fill(equity);
+    };
+    const instrumentCards = screeningPanel.locator('[data-instrument-card]');
+    await fillInstrument(instrumentCards.nth(0), 'synthetic-a', '500000', '1000000');
+    await screeningPanel.getByRole('button', { name: 'Add instrument' }).click();
+    await fillInstrument(instrumentCards.nth(1), 'synthetic-b', '500000', '0');
+    await screeningPanel.getByRole('button', { name: 'Explain screen' }).click();
+    await screeningPanel.getByText('Results, in the order you entered them')
+        .waitFor({ timeout: 10000 });
+    const screeningText = await screeningPanel.innerText();
+    assert.ok(screeningText.indexOf('synthetic-a') < screeningText.indexOf('synthetic-b'),
+        'instruments render in caller order, unranked');
+    assert.match(screeningText, /version 3/);
+    assert.match(screeningText, /Pass/);
+    assert.match(screeningText, /Missing — not evaluated/);
+    assert.match(screeningText, /Limitations/);
+    assert.match(screeningText, /not a recommendation/);
+    // All-or-nothing: a source timestamp after the as-of refuses the
+    // whole batch; no partial results from the previous run remain.
+    await instrumentCards.nth(1).getByLabel('Source date and time').fill('2026-12-01T10:00');
+    await screeningPanel.getByRole('button', { name: 'Explain screen' }).click();
+    await screeningPanel.getByText('Batch refused').waitFor({ timeout: 10000 });
+    const refusedText = await screeningPanel.innerText();
+    assert.match(refusedText, /all-or-nothing/);
+    assert.equal(refusedText.includes('Results, in the order you entered them'), false,
+        'a refused batch shows no partial results');
+    for (const width of [375, 320]) {
+        await page.setViewportSize({ width, height: 800 });
+        assert.equal(await page.evaluate(() =>
+            globalThis.document.documentElement.scrollWidth
+                <= globalThis.document.documentElement.clientWidth + 1), true,
+            'no document horizontal overflow at ' + width + 'px on research screening');
+        assert.equal(await screeningPanel.evaluate((node) =>
+            node.scrollWidth <= node.clientWidth + 1), true,
+            'screening panel does not overflow at ' + width + 'px');
+        assert.equal(await page.getByRole('button', { name: 'Menu', exact: true }).count(), 1,
+            'exactly one Menu toggle at ' + width + 'px');
+    }
+    await page.setViewportSize({ width: 1280, height: 720 });
+    assertNoPageErrors(pageErrors, 'research screening mount');
 
     tracker.step('2B. ledger seeding');
     // 2B. Seed the ledger from the family account ids step 2 created,
