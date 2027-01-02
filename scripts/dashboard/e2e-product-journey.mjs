@@ -43,6 +43,11 @@
  *      shown, not-a-recommendation rendered), then an
  *      all-or-nothing batch refusal with no partial results, and
  *      320/375px containment. No dialog is opened.
+ *   2G. Goal earmarking (WP30-05B-4) — empty form (nothing
+ *      prefilled), one synthetic goal/asset/earmark analysed
+ *      through the real route with an unknown contribution plan
+ *      (unknown is not zero), conflicts section rendered, nothing
+ *      saved, and 320/375px containment. No dialog is opened.
  *   2B. Ledger seeding — the synthetic ledger is seeded from the
  *      family account ids step 2 created (the ledger account ids
  *      match the family account ids here only because the seed copies
@@ -166,7 +171,7 @@ const NAV_TARGETS = [
     '#investment-exposure-workspace', '#investment-exposure-policy-workspace',
     '#investment-drawdown-calendar', '#investment-period-comparison', '#investment-performance', '#tax-lots',
     '#instrument-classification-workspace', '#research-screening',
-    '#fire-planner', '#fire-simulator', '#goal-tracker', '#cash-flow', '#loan-calculator', '#return-risk-analysis',
+    '#fire-planner', '#fire-simulator', '#goal-tracker', '#goal-earmarking', '#cash-flow', '#loan-calculator', '#return-risk-analysis',
     '#growth-projection', '#cagr-calculator', '#tax-estimator', '#research',
     '#backtesting-datasets', '#backtesting-runs', '#backtesting-run-history', '#paper-portfolio',
     '#investment-statement-reconciliation', '#ledger-reconciliation-findings-log',
@@ -1157,6 +1162,59 @@ try {
     }
     await page.setViewportSize({ width: 1280, height: 720 });
     assertNoPageErrors(pageErrors, 'research screening mount');
+
+tracker.step('2G. goal earmarking mount');
+    // 2G. Goal earmarking (WP30-05B-4): the form starts empty, then
+    // one synthetic goal/asset/earmark runs through the real
+    // POST /api/v1/goals/earmarking/analyze route. The contribution
+    // plan is marked unknown (not zero) and cash flow left blank
+    // (unknown capacity), so missing stays distinct from zero.
+    await page.goto(baseUrl + '#goal-earmarking', { waitUntil: 'load' });
+    const earmarkingPanel = page.locator('#goal-earmarking');
+    await earmarkingPanel.getByText('No goals or earmarks are defined yet')
+        .waitFor({ timeout: 10000 });
+    assert.equal(await earmarkingPanel.locator('input').evaluateAll(
+        (inputs) => inputs.every((input) => input.value === '')), true,
+        'goal earmarking form starts with every field blank — no defaults');
+    assert.equal(await page.locator('.nav-item[href="#goal-earmarking"]').getAttribute('aria-current'), 'page');
+    await earmarkingPanel.locator('[data-field="asOfDate"]').fill('2027-01-01');
+    await earmarkingPanel.locator('[data-field="contributionPlan"]').selectOption('unknown');
+    const goalRow = earmarkingPanel.locator('[data-goal-row]');
+    await goalRow.locator('[data-field="id"]').fill('education');
+    await goalRow.locator('[data-field="name"]').fill('Education');
+    await goalRow.locator('[data-field="priority"]').selectOption('high');
+    await goalRow.locator('[data-field="targetAmount"]').fill('12000');
+    await goalRow.locator('[data-field="targetDate"]').fill('2028-01-01');
+    const assetRow = earmarkingPanel.locator('[data-asset-row]');
+    await assetRow.locator('[data-field="id"]').fill('mutual-fund');
+    await assetRow.locator('[data-field="value"]').fill('10000');
+    await assetRow.locator('[data-field="valuationBasis"]').fill('Statement value');
+    await assetRow.locator('[data-field="valuationAsOf"]').fill('2026-12-31');
+    const earmarkRow = earmarkingPanel.locator('[data-earmark-row]');
+    await earmarkRow.locator('[data-field="assetId"]').fill('mutual-fund');
+    await earmarkRow.locator('[data-field="goalId"]').fill('education');
+    await earmarkRow.locator('[data-field="claimKind"]').selectOption('basis-points');
+    await earmarkRow.locator('[data-field="basisPoints"]').fill('6000');
+    await earmarkingPanel.getByRole('button', { name: 'Analyse earmarking' }).click();
+    await earmarkingPanel.getByText('All conflicts').waitFor({ timeout: 10000 });
+    const earmarkingText = await earmarkingPanel.innerText();
+    assert.match(earmarkingText, /Education/);
+    assert.match(earmarkingText, /Assets and valuation provenance/);
+    assert.match(earmarkingText, /Analysis complete\. Nothing was saved\./);
+    for (const width of [375, 320]) {
+        await page.setViewportSize({ width, height: 800 });
+        assert.equal(await page.evaluate(() =>
+            globalThis.document.documentElement.scrollWidth
+                <= globalThis.document.documentElement.clientWidth + 1), true,
+            'no document horizontal overflow at ' + width + 'px on goal earmarking');
+        assert.equal(await earmarkingPanel.evaluate((node) =>
+            node.scrollWidth <= node.clientWidth + 1), true,
+            'goal earmarking panel does not overflow at ' + width + 'px');
+        assert.equal(await page.getByRole('button', { name: 'Menu', exact: true }).count(), 1,
+            'exactly one Menu toggle at ' + width + 'px');
+    }
+    await page.setViewportSize({ width: 1280, height: 720 });
+    assertNoPageErrors(pageErrors, 'goal earmarking mount');
 
     tracker.step('2B. ledger seeding');
     // 2B. Seed the ledger from the family account ids step 2 created,

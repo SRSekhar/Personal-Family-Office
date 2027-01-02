@@ -13,6 +13,7 @@ import {
     MAX_EARMARKING_ASSET_EARMARKS,
     MAX_EARMARKING_CONTRIBUTIONS,
     MAX_EARMARKING_GOALS,
+    GOAL_EARMARKING_WORKSPACE_CSS,
     buildGoalEarmarkingRequest,
     formatEarmarkingPaise,
     goalEarmarkingAnalysisView,
@@ -797,5 +798,18 @@ describe('copy and shell discipline audit', () => {
         expect(source).toContain('overflow-x:auto');
         expect(source).toContain('data-goal-earmarking-workspace');
         expect(source).not.toMatch(/app\.js|index\.html|styles\.css|serve\.mjs/);
+    });
+
+    it('shell stylesheet mirrors the scoped CSS and the module injects no style element', async () => {
+        const source = await readFile(
+            new URL('./goal-earmarking-workspace.js', import.meta.url),
+            'utf8',
+        );
+        expect(source).not.toContain("element('style')");
+        const shellCss = await readFile(new URL('./styles.css', import.meta.url), 'utf8');
+        for (const line of GOAL_EARMARKING_WORKSPACE_CSS.trim().split('\n')) {
+            expect(shellCss).toContain(line.trim());
+        }
+        expect(shellCss).toContain('.goal-earmarking-panel');
     });
 });

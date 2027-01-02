@@ -12,7 +12,9 @@
  * unchanged, and WP30-05B-2 mounted the provenance workspace as
  * route 61 (`#figure-provenance`, under Home beside Net worth);
  * WP30-05B-3 mounted the screening workspace as route 62
- * (`#research-screening`, under Research), and
+ * (`#research-screening`, under Research); WP30-05B-4 mounted
+ * the goal earmarking workspace as route 63
+ * (`#goal-earmarking`, under Planning), and
  * no destination is a dead end — each declares a default route
  * that is one of its own routes. `app.js` resolves the active
  * destination and breadcrumb through this registry; the tests pin
@@ -86,6 +88,7 @@ export const IA_DESTINATIONS = deepFreeze([
             ['fire-planner', 'FIRE planner'],
             ['fire-simulator', 'FIRE simulator'],
             ['goal-tracker', 'Goal tracker'],
+            ['goal-earmarking', 'Goal earmarking'],
             ['planning', 'Goals & budget plan'],
             ['cash-flow', 'Cash flow'],
             ['loan-calculator', 'Loan calculator'],
