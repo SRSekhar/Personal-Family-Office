@@ -462,4 +462,23 @@ describe('provenance workspace (WP30-08 UI)', () => {
             expect(selector.startsWith('.provenance-workspace')).toBe(true);
         }
     });
+
+    it('mounts without an injected style element; shell CSS mirrors the scoped rules', () => {
+        // WP30-05B-2 mount defect: the shell CSP (style-src 'self',
+        // no unsafe-inline) blocks dynamically inserted <style>
+        // blocks, so the workspace must not inject one and the
+        // shell stylesheet carries the scoped rules instead.
+        const host = new FakeElement('div');
+        mountProvenanceWorkspace(host, goldenPayload());
+        expect(host.findAll('STYLE')).toHaveLength(0);
+        const shellCss = readFileSync(new URL('./styles.css', import.meta.url), 'utf8');
+        const scoped = provenanceWorkspaceCss().slice(
+            provenanceWorkspaceCss().indexOf('.provenance-workspace { color'),
+        );
+        for (const rule of scoped.split('}').map((part) => part.trim()).filter(Boolean)) {
+            const selector = rule.split('{')[0].trim();
+            expect(shellCss, `styles.css must carry ${selector}`).toContain(selector);
+        }
+        expect(shellCss).toContain('.figure-provenance-panel{');
+    });
 });
