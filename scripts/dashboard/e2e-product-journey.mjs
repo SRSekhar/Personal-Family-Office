@@ -57,6 +57,10 @@
  *      what-if fields all blank with no preselected option, an
  *      empty run refused naming the missing owner assumptions,
  *      and 320/375px containment. No dialog is opened.
+ *   2W. Baskets/PPF/NPS wiring (WP30-07C) — seeded synthetic
+ *      basket renders drift with manual exclusion, an unmatched
+ *      NPS record is named cannot-compute, a filled what-if runs
+ *      and its saved run persists with owner assumptions.
  *   2B. Ledger seeding — the synthetic ledger is seeded from the
  *      family account ids step 2 created (the ledger account ids
  *      match the family account ids here only because the seed copies
@@ -1312,6 +1316,61 @@ tracker.step('2K. smallcase ppf nps mount');
     }
     await page.setViewportSize({ width: 1280, height: 720 });
     assertNoPageErrors(pageErrors, 'smallcase ppf nps mount');
+
+tracker.step('2W. smallcase ppf nps wiring');
+    // 2W. WP30-07C wiring: seed the optional collection (synthetic),
+    // reload so the mount reads it, and verify drift/exclusion,
+    // the unmatched-record refusal, and saved-run persistence.
+    await page.evaluate(() => {
+        globalThis.localStorage.setItem('pfo-os.smallcase-ppf-nps.v1', JSON.stringify({
+            schemaVersion: 1,
+            baskets: [{
+                id: 'basket-1', name: 'Synthetic basket',
+                constituents: [
+                    { id: 'c-a', label: 'Synthetic A', targetWeightBasisPoints: 6000,
+                        sourceKind: 'recorded-holding', holdingId: 'holding-a',
+                        currentValuePaise: 70000, valueAsOf: '2027-01-01', valuationBasis: 'verified' },
+                    { id: 'c-b', label: 'Synthetic B', targetWeightBasisPoints: 4000,
+                        sourceKind: 'manual', currentValuePaise: 30000,
+                        valueAsOf: '2027-01-01', valuationBasis: 'manual-estimate' },
+                ],
+            }],
+            accountRecords: [{
+                id: 'nps-1', schemeLabel: 'nps', linkedHoldingId: 'holding-nps',
+                statementAsOf: null,
+                contributions: [{ id: 'k1', date: '2026-04-05', amountPaise: 100000,
+                    sourceNote: 'synthetic statement' }],
+            }],
+            savedWhatIfRuns: [],
+        }));
+    });
+    await page.reload({ waitUntil: 'load' });
+    await page.goto(baseUrl + '#smallcase-ppf-nps', { waitUntil: 'load' });
+    await smallcasePanel.getByText('Synthetic basket').waitFor({ timeout: 10000 });
+    const wiredText = await smallcasePanel.innerText();
+    assert.match(wiredText, /\+1000 bp/);
+    assert.match(wiredText, /excluded from wealth totals/);
+    assert.match(wiredText, /adds ₹0\.00 to wealth totals/);
+    assert.match(wiredText, /Cannot compute — NPS account record nps-1/);
+    const whatIf = {
+        openingBalance: '1000', openingBalanceAsOf: '2027-01-01',
+        contributionAmount: '100', startDate: '2027-01-31',
+        horizonMonths: '6', assumedAnnualRatePercent: '12',
+    };
+    for (const [name, value] of Object.entries(whatIf)) {
+        await smallcasePanel.locator('input[name="' + name + '"]').fill(value);
+    }
+    await smallcasePanel.locator('select[name="openingBalanceBasis"]').selectOption('owner-entered');
+    await smallcasePanel.locator('select[name="contributionFrequency"]').selectOption('monthly');
+    await smallcasePanel.locator('select[name="contributionTiming"]').selectOption('period-start');
+    await smallcasePanel.locator('select[name="creditingConvention"]').selectOption('quarterly');
+    await smallcasePanel.getByRole('button', { name: 'Run what-if' }).click();
+    await smallcasePanel.getByText(/Final value/).waitFor({ timeout: 10000 });
+    const savedRuns = await page.evaluate(() => JSON.parse(
+        globalThis.localStorage.getItem('pfo-os.smallcase-ppf-nps.v1')).savedWhatIfRuns);
+    assert.equal(savedRuns.length, 1, 'completed what-if run is saved');
+    assert.match(savedRuns[0].result.assumptionLabel, /owner assumption/);
+    assertNoPageErrors(pageErrors, 'smallcase ppf nps wiring');
 
     tracker.step('2B. ledger seeding');
     // 2B. Seed the ledger from the family account ids step 2 created,

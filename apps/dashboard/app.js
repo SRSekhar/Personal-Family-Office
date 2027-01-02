@@ -2661,6 +2661,13 @@ function readOptionalBackupCollections() {
         collections.restoreDrillRecord = parseRestoreDrillRecord(
             sharedWorkspaceSnapshot().read(RESTORE_DRILL_RECORD_STORAGE_NAMESPACE));
     }
+    // Phase 2 shell wiring: smallcasePpfNpsRecords joins the payload as an
+    // optional, absent-preserved collection. Present-but-corrupt
+    // storage throws, pausing save/export instead of dropping it.
+    if (localStorage.getItem(SMALLCASE_PPF_NPS_STORAGE_NAMESPACE) !== null) {
+        collections.smallcasePpfNpsRecords = validateSmallcasePpfNpsRecords(
+            sharedWorkspaceSnapshot().read(SMALLCASE_PPF_NPS_STORAGE_NAMESPACE));
+    }
     return collections;
 }
 
@@ -2711,6 +2718,10 @@ function persistOptionalBackupCollections(backup) {
     if (backup.includesRestoreDrillRecord) {
         writeCollectionGuarded(localStorage, RESTORE_DRILL_RECORD_STORAGE_NAMESPACE,
             serializeRestoreDrillRecord(backup.restoreDrillRecord), 'Restore drill record');
+    }
+    if (backup.includesSmallcasePpfNpsRecords) {
+        writeCollectionGuarded(localStorage, SMALLCASE_PPF_NPS_STORAGE_NAMESPACE,
+            JSON.stringify(validateSmallcasePpfNpsRecords(backup.smallcasePpfNpsRecords)), 'Smallcase PPF/NPS records');
     }
 }
 
@@ -3276,7 +3287,7 @@ function updateDatabaseAutoSaveButton() {
 
 // Unreadable browser values count as existing data: recovery must never assume they are disposable.
 function hasBrowserWorkspaceData() {
-    const keys = [STORAGE_KEY, GOALS_STORAGE_KEY, CASH_FLOW_STORAGE_KEY, CASH_FLOW_BUDGETS_STORAGE_KEY, HISTORICAL_STORAGE_KEY, ...Object.values(INVESTMENT_STORAGE_KEYS), ...Object.values(INVESTMENT_CASH_STORAGE_KEYS), INVESTMENT_ALLOCATION_STORAGE_KEY, INVESTMENT_CONCENTRATION_STORAGE_KEY, INVESTMENT_EXPOSURE_STORAGE_KEY, INVESTMENT_EXPOSURE_POLICY_STORAGE_KEY, INVESTMENT_DRAWDOWN_SNAPSHOT_STORAGE_KEY, INVESTMENT_DRAWDOWN_CALENDAR_STORAGE_KEY, INVESTMENT_STATEMENT_EVIDENCE_STORAGE_KEY, FAMILY_REGISTRY_STORAGE_KEY, LEDGER_IMPORT_TEMPLATES_STORAGE_KEY, LEDGER_PENDING_REVIEW_STORAGE_KEY, LEDGER_RECONCILIATION_HISTORY_STORAGE_KEY, INVESTMENT_CORPORATE_ACTIONS_STORAGE_KEY, ACCOUNT_LINKS_STORAGE_KEY, LEDGER_CORRECTION_PROPOSALS_STORAGE_NAMESPACE, LEDGER_RECONCILIATION_FINDINGS_STORAGE_NAMESPACE, INVESTMENT_LEDGER_IMPORT_OUTCOMES_STORAGE_KEY, INVESTMENT_LEDGER_IMPORT_SESSIONS_STORAGE_KEY, LEDGER_RECONCILIATION_RUNS_STORAGE_NAMESPACE, ACCOUNT_CONNECTIONS_STORAGE_NAMESPACE, ACCOUNT_SYNC_HISTORY_STORAGE_NAMESPACE, IMPORT_HISTORY_KEY, LEDGER_FINDING_EVIDENCE_STORAGE_NAMESPACE, INSURANCE_POLICIES_STORAGE_NAMESPACE, ESTATE_NOMINATIONS_STORAGE_NAMESPACE, FAMILY_OBLIGATIONS_STORAGE_NAMESPACE, ILLIQUID_ASSETS_STORAGE_NAMESPACE, INSTRUMENT_CLASSIFICATIONS_STORAGE_NAMESPACE, CONSOLIDATED_FAMILY_WEALTH_STORAGE_NAMESPACE, AI_RESEARCH_RECORDS_STORAGE_NAMESPACE, AI_PROVIDER_SELECTION_KEY, MARKET_INTELLIGENCE_LAB_NAMESPACE, FIRE_SIMULATION_RECORDS_STORAGE_NAMESPACE, RESTORE_DRILL_RECORD_STORAGE_NAMESPACE];
+    const keys = [STORAGE_KEY, GOALS_STORAGE_KEY, CASH_FLOW_STORAGE_KEY, CASH_FLOW_BUDGETS_STORAGE_KEY, HISTORICAL_STORAGE_KEY, ...Object.values(INVESTMENT_STORAGE_KEYS), ...Object.values(INVESTMENT_CASH_STORAGE_KEYS), INVESTMENT_ALLOCATION_STORAGE_KEY, INVESTMENT_CONCENTRATION_STORAGE_KEY, INVESTMENT_EXPOSURE_STORAGE_KEY, INVESTMENT_EXPOSURE_POLICY_STORAGE_KEY, INVESTMENT_DRAWDOWN_SNAPSHOT_STORAGE_KEY, INVESTMENT_DRAWDOWN_CALENDAR_STORAGE_KEY, INVESTMENT_STATEMENT_EVIDENCE_STORAGE_KEY, FAMILY_REGISTRY_STORAGE_KEY, LEDGER_IMPORT_TEMPLATES_STORAGE_KEY, LEDGER_PENDING_REVIEW_STORAGE_KEY, LEDGER_RECONCILIATION_HISTORY_STORAGE_KEY, INVESTMENT_CORPORATE_ACTIONS_STORAGE_KEY, ACCOUNT_LINKS_STORAGE_KEY, LEDGER_CORRECTION_PROPOSALS_STORAGE_NAMESPACE, LEDGER_RECONCILIATION_FINDINGS_STORAGE_NAMESPACE, INVESTMENT_LEDGER_IMPORT_OUTCOMES_STORAGE_KEY, INVESTMENT_LEDGER_IMPORT_SESSIONS_STORAGE_KEY, LEDGER_RECONCILIATION_RUNS_STORAGE_NAMESPACE, ACCOUNT_CONNECTIONS_STORAGE_NAMESPACE, ACCOUNT_SYNC_HISTORY_STORAGE_NAMESPACE, IMPORT_HISTORY_KEY, LEDGER_FINDING_EVIDENCE_STORAGE_NAMESPACE, INSURANCE_POLICIES_STORAGE_NAMESPACE, ESTATE_NOMINATIONS_STORAGE_NAMESPACE, FAMILY_OBLIGATIONS_STORAGE_NAMESPACE, ILLIQUID_ASSETS_STORAGE_NAMESPACE, INSTRUMENT_CLASSIFICATIONS_STORAGE_NAMESPACE, CONSOLIDATED_FAMILY_WEALTH_STORAGE_NAMESPACE, AI_RESEARCH_RECORDS_STORAGE_NAMESPACE, AI_PROVIDER_SELECTION_KEY, MARKET_INTELLIGENCE_LAB_NAMESPACE, FIRE_SIMULATION_RECORDS_STORAGE_NAMESPACE, RESTORE_DRILL_RECORD_STORAGE_NAMESPACE, SMALLCASE_PPF_NPS_STORAGE_NAMESPACE];
     const absent = Symbol('absent-storage-value');
     try {
         return keys.some((key) => {
@@ -3731,7 +3742,7 @@ function buildServerRestorePayload(backup, validatedRecords, parsed) {
         ledgerReconciliationFindings: backup.ledgerReconciliationFindings,
         investmentLedgerImportOutcomes: backup.investmentLedgerImportOutcomes,
     };
-    for (const key of ['investmentLedgerImportSessions', 'ledgerReconciliationRuns', 'ledgerFindingEvidence', 'accountConnections', 'accountSyncHistory', 'dashboardImportHistory', 'insurancePolicies', 'estateNominations', 'familyObligations', 'illiquidAssets', 'instrumentClassifications', 'consolidatedFamilyWealthRecords', 'aiResearchRecords', 'aiProviderSelection', 'marketIntelligenceRecords', 'fireSimulationRecords', 'restoreDrillRecord', 'excludedCollections']) {
+    for (const key of ['investmentLedgerImportSessions', 'ledgerReconciliationRuns', 'ledgerFindingEvidence', 'accountConnections', 'accountSyncHistory', 'dashboardImportHistory', 'insurancePolicies', 'estateNominations', 'familyObligations', 'illiquidAssets', 'instrumentClassifications', 'consolidatedFamilyWealthRecords', 'aiResearchRecords', 'aiProviderSelection', 'marketIntelligenceRecords', 'fireSimulationRecords', 'restoreDrillRecord', 'smallcasePpfNpsRecords', 'excludedCollections']) {
         if (backup[key] !== undefined) payload[key] = backup[key];
     }
     return payload;
@@ -3817,6 +3828,7 @@ function prevalidateBrowserRestoreWrites(backup, validatedRecords) {
     if (backup.includesMarketIntelligenceRecords) serializeLabRecords(backup.marketIntelligenceRecords);
     if (backup.includesFireSimulationRecords) serializeFireSimulationRecords(backup.fireSimulationRecords);
     if (backup.includesRestoreDrillRecord) serializeRestoreDrillRecord(backup.restoreDrillRecord);
+    if (backup.includesSmallcasePpfNpsRecords) validateSmallcasePpfNpsRecords(backup.smallcasePpfNpsRecords);
     for (const key of ['dashboardImportHistory', 'insurancePolicies', 'estateNominations', 'familyObligations',
         'illiquidAssets', 'instrumentClassifications', 'aiProviderSelection']) {
         if (backup[key] !== undefined) JSON.stringify(backup[key]);
@@ -4075,6 +4087,7 @@ async function adoptServerPreservedCollections(backup, serverRestoreUpdatedAt) {
         marketIntelligenceRecords: 'includesMarketIntelligenceRecords',
         fireSimulationRecords: 'includesFireSimulationRecords',
         restoreDrillRecord: 'includesRestoreDrillRecord',
+        smallcasePpfNpsRecords: 'includesSmallcasePpfNpsRecords',
     };
     for (const [key, flag] of Object.entries(flagByKey)) {
         if (!backup[flag] && serverPayload[key] !== undefined) {
@@ -4132,6 +4145,7 @@ function restoreGuardedKeys() {
         CONSOLIDATED_FAMILY_WEALTH_STORAGE_NAMESPACE, AI_RESEARCH_RECORDS_STORAGE_NAMESPACE,
         AI_PROVIDER_SELECTION_KEY, MARKET_INTELLIGENCE_LAB_NAMESPACE,
         FIRE_SIMULATION_RECORDS_STORAGE_NAMESPACE, RESTORE_DRILL_RECORD_STORAGE_NAMESPACE,
+        SMALLCASE_PPF_NPS_STORAGE_NAMESPACE,
     ];
 }
 
@@ -4605,7 +4619,8 @@ function importData(file, options = {}) {
                     ...(backup.includesAiProviderSelection ? [AI_PROVIDER_SELECTION_KEY] : []),
                     ...(backup.includesMarketIntelligenceRecords ? [MARKET_INTELLIGENCE_LAB_NAMESPACE] : []),
                     ...(backup.includesFireSimulationRecords ? [FIRE_SIMULATION_RECORDS_STORAGE_NAMESPACE] : []),
-                    ...(backup.includesRestoreDrillRecord ? [RESTORE_DRILL_RECORD_STORAGE_NAMESPACE] : [])];
+                    ...(backup.includesRestoreDrillRecord ? [RESTORE_DRILL_RECORD_STORAGE_NAMESPACE] : []),
+                    ...(backup.includesSmallcasePpfNpsRecords ? [SMALLCASE_PPF_NPS_STORAGE_NAMESPACE] : [])];
                 try {
                     previousValues = storageKeys.map((key) => [key, localStorage.getItem(key)]);
                     prevalidateBrowserRestoreWrites(backup, validatedRecords);
@@ -5535,6 +5550,27 @@ function renderSmallcasePpfNps() {
         baskets: records.baskets,
         accountCards,
         savedWhatIfRuns: records.savedWhatIfRuns,
+        // 07C: a completed what-if run is saved into the optional
+        // collection (validated whole, guarded write) so it joins
+        // backup/restore; the assumption set + owner-assumption
+        // label travel with the saved run.
+        onSaveRun: (run) => {
+            try {
+                const next = validateSmallcasePpfNpsRecords({
+                    ...records,
+                    savedWhatIfRuns: [...records.savedWhatIfRuns, run],
+                });
+                writeCollectionGuarded(localStorage, SMALLCASE_PPF_NPS_STORAGE_NAMESPACE,
+                    JSON.stringify(next), 'Smallcase PPF/NPS records');
+                records = next;
+                if (status) status.textContent = 'What-if run saved with its owner assumptions';
+            } catch (error) {
+                if (status) {
+                    status.textContent = 'What-if run could not be saved: '
+                        + (error instanceof Error ? error.message : String(error));
+                }
+            }
+        },
     });
     for (const record of unmatched) {
         const note = document.createElement('p');
@@ -5552,6 +5588,10 @@ function renderSmallcasePpfNps() {
     }
 }
 window.addEventListener('hashchange', renderSmallcasePpfNps);
+window.addEventListener('pfo:workspace-updated', () => {
+    smallcaseMounted = false;
+    renderSmallcasePpfNps();
+});
 renderSmallcasePpfNps();
 
 
