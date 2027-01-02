@@ -1048,8 +1048,6 @@ try {
         'a suppressed total is never rendered as ₹0');
     assert.equal(await page.locator('.nav-item[href="#figure-provenance"]').getAttribute('aria-current'), 'page',
         'provenance nav item is current on its route');
-    assert.equal(await page.getByRole('button', { name: 'Menu', exact: true }).count(), 1,
-        'exactly one Menu toggle');
     // Keyboard in/out of the drill-down: summary is focusable, Enter
     // opens, Enter again closes, focus stays on the summary.
     const drillSummary = provenancePanel.locator('.provenance-card').first()
@@ -1073,6 +1071,8 @@ try {
         assert.equal(await provenancePanel.evaluate((node) =>
             node.scrollWidth <= node.clientWidth + 1), true,
             'provenance panel does not overflow at ' + width + 'px');
+        assert.equal(await page.getByRole('button', { name: 'Menu', exact: true }).count(), 1,
+            'exactly one Menu toggle at ' + width + 'px');
     }
     await page.setViewportSize({ width: 1280, height: 720 });
     assertNoPageErrors(pageErrors, 'figure provenance mount');
