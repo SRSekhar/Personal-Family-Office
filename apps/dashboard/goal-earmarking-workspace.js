@@ -41,7 +41,6 @@
  * with a visible focus ring.
  */
 
-import { renderDesignTokenCss } from './design-tokens.js';
 import { parseExactPaiseText } from './exact-paise.js';
 
 export const GOAL_EARMARKING_ENDPOINT = '/api/v1/goals/earmarking/analyze';
@@ -755,7 +754,9 @@ export async function runGoalEarmarking(body, fetchImpl = globalThis.fetch) {
     return goalEarmarkingAnalysisView(payload);
 }
 
-const WORKSPACE_CSS = `
+/** Scoped workspace rules (token-only); the shell carries these in its
+ * stylesheet because its CSP blocks injected style elements. */
+export const GOAL_EARMARKING_WORKSPACE_CSS = `
 .goal-earmarking-workspace{box-sizing:border-box;max-width:100%;color:var(--pfo-color-ink);font-family:var(--pfo-font-family);overflow-wrap:anywhere}
 .goal-earmarking-workspace *{box-sizing:border-box}
 .goal-earmarking-workspace .ge-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:12px}
@@ -829,9 +830,10 @@ function rowSection(list, datasetKey, fields, removeLabel) {
 export function mountGoalEarmarkingWorkspace(root, { fetchImpl } = {}) {
     root.classList.add('goal-earmarking-workspace');
     root.replaceChildren();
-    const style = element('style');
-    style.textContent = renderDesignTokenCss('.goal-earmarking-workspace') + WORKSPACE_CSS;
-    root.append(style);
+    // No injected style element: the shell CSP (style-src 'self',
+    // no unsafe-inline) blocks it, so the scoped rules above are
+    // carried by the shell stylesheet, pinned by test. Recorded
+    // mount defect, fixed in WP30-05B-4.
 
     root.append(element('h2', null, GOAL_EARMARKING_COPY.heading));
     for (const note of [

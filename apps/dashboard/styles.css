@@ -692,3 +692,27 @@ body{background:linear-gradient(180deg,#f7f9f6 0,#f3f6f2 340px,var(--pfo-color-b
 .research-screening-workspace th,.research-screening-workspace td{border-bottom:1px solid var(--pfo-color-line);padding:8px;text-align:left;vertical-align:top;overflow-wrap:anywhere}
 .research-screening-workspace .rs-error{color:var(--pfo-color-danger)}
 @media(max-width:680px){.research-screening-panel{padding:16px}}
+
+/* WP30-05B-4 goal earmarking mount: container + the workspace's
+   scoped rules, token-only, mirroring
+   GOAL_EARMARKING_WORKSPACE_CSS in goal-earmarking-workspace.js,
+   pinned by its test (CSP blocks injected style elements). */
+.goal-earmarking-panel{margin-top:17px;padding:22px;min-width:0;overflow-wrap:anywhere}
+#goal-earmarking-host{min-width:0;max-width:100%}
+.goal-earmarking-workspace{box-sizing:border-box;max-width:100%;color:var(--pfo-color-ink);font-family:var(--pfo-font-family);overflow-wrap:anywhere}
+.goal-earmarking-workspace *{box-sizing:border-box}
+.goal-earmarking-workspace .ge-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:12px}
+.goal-earmarking-workspace label{display:grid;gap:4px;font-size:12px;color:var(--pfo-color-muted)}
+.goal-earmarking-workspace input,.goal-earmarking-workspace select{width:100%;max-width:100%;min-height:40px;padding:8px;border:1px solid var(--pfo-color-line-strong);border-radius:var(--pfo-radius-medium);background:var(--pfo-color-panel);color:var(--pfo-color-ink);font:inherit}
+.goal-earmarking-workspace :focus-visible{outline:3px solid var(--pfo-color-focus-ring);outline-offset:2px}
+.goal-earmarking-workspace button{min-height:40px;padding:8px 16px;border:1px solid var(--pfo-color-accent);border-radius:var(--pfo-radius-medium);background:var(--pfo-color-accent-soft);color:var(--pfo-color-ink);font:inherit;cursor:pointer}
+.goal-earmarking-workspace fieldset{border:1px solid var(--pfo-color-line);border-radius:var(--pfo-radius-large);padding:16px;margin:16px 0;min-width:0}
+.goal-earmarking-workspace .ge-note{color:var(--pfo-color-muted)}
+.goal-earmarking-workspace .ge-status{display:inline-block;padding:2px 8px;border:1px solid var(--pfo-color-line-strong);border-radius:var(--pfo-radius-medium);font-weight:700}
+.goal-earmarking-workspace .ge-status-unknown,.goal-earmarking-workspace .ge-conflict-badge{background:var(--pfo-color-warning-soft);border-style:dotted}
+.goal-earmarking-workspace .ge-table-wrap{overflow-x:auto;max-width:100%}
+.goal-earmarking-workspace table{border-collapse:collapse;width:100%}
+.goal-earmarking-workspace th,.goal-earmarking-workspace td{border-bottom:1px solid var(--pfo-color-line);padding:8px;text-align:left;vertical-align:top}
+.goal-earmarking-workspace .ge-error{color:var(--pfo-color-danger)}
+.goal-earmarking-workspace .ge-card{border:1px solid var(--pfo-color-line);border-radius:var(--pfo-radius-large);padding:16px;margin:16px 0}
+@media(max-width:680px){.goal-earmarking-panel{padding:16px}}
