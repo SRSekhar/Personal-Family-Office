@@ -33,12 +33,10 @@
  * against one automation store.
  *
  * Missed runs: the first tick is at start + 1h (no start-up burst).
- * That first-tick timing and the snapshot template's prompt-only
- * behaviour are the §9.5 RECOMMENDED defaults, not yet an owner
- * ruling: they are implemented fail-closed (no burst, no automatic
- * snapshot capture) and the wiring slice must record the owner's
- * §9.5 decision before/at wiring rather than treating either as
- * decided. Jobs already due when the timer starts or resumes are
+ * That first-tick timing (§9.5-1A) and the snapshot template's
+ * prompt-only behaviour (§9.5-2A, no automatic snapshot capture)
+ * are owner rulings (Sekhar, 2027-01-02: "9.5: 1A 2A"), applied
+ * exactly by the WP30-17B wiring slice. Jobs already due when the timer starts or resumes are
  * reported once per job in `missedReports` (not burst-caught-up);
  * the next tick then applies each job's own owner-chosen misfire
  * policy (run-once collapse or skip) exactly as a manual tick would.
@@ -54,11 +52,12 @@
  * never keeps a draining process alive past graceful shutdown;
  * hosts must still call `stop()`.
  *
- * Opt-in wiring (17-B, after the serve.mjs owner slice merges) is
- * deliberately not done here: the host constructs the timer over
- * its existing durable automation instance, calls `start()` after
- * listen and `stop()` on graceful shutdown, and surfaces
- * `status()` (last/next tick, missed, refused) in the review desk.
+ * Host wiring (WP30-17B): the dashboard server constructs the
+ * timer over its existing durable automation instance (same
+ * serialisation guard as the manual tick route), calls `start()`
+ * on listen and `stop()` on server close/graceful shutdown, and
+ * surfaces `status()` (last/next tick, missed, refused) with
+ * pause/resume in the review desk.
  */
 
 import { requireCanonicalTimestamp } from './contracts.js';

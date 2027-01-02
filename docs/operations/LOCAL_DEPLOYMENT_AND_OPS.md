@@ -50,8 +50,14 @@ environment variable (operator-auth gate/token, Ollama proxy, store
 paths, port) has no effect on a running server and requires a
 restart to apply. There is no live configuration reload; the startup
 banner states the configuration actually in force. Durable
-automation likewise has no timer: jobs run only when an operator or
-external scheduler calls `POST /api/v1/automation/tick`.
+automation runs an in-process hourly timer while the server runs
+(WP30-17B): exactly 3,600s cadence, first tick 1h after start with
+no start-up burst (missed periods reported once per job), only the
+five allowlisted safe local templates auto-run, and the snapshot
+template is prompt-only (no automatic capture). Pause/resume in
+the review desk persist across restart; manual
+`POST /api/v1/automation/tick` is retained. There is no host
+scheduler and no external delivery; run one server per data dir.
 
 ## Health and readiness
 

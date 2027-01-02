@@ -60,10 +60,67 @@ byId('review-committee').onclick = () => show(async parent => {
 });
 
 async function jobs(parent) {
-    const [{ jobs: entries }, { runs }] = await Promise.all([api('automation/jobs'), api('automation/runs')]);
+    const [{ jobs: entries }, { runs }, timerState, { runs: deadLetter }] = await Promise.all([
+        api('automation/jobs'), api('automation/runs'),
+        api('automation/timer'), api('automation/dead-letter'),
+    ]);
+    // WP30-17B timer surface: hourly allowlisted local templates
+    // only, first tick start + 1h (no start-up burst), snapshot
+    // prompt-only. Missing instants render as unknown, never zero.
+    const timer = timerState.timer;
+    if (!timer) {
+        line(parent, 'Automation timer: cannot compute — timer status unavailable'
+            + (timerState.timerStartError ? ' (' + timerState.timerStartError + ')' : '') + '.');
+    } else {
+        line(parent, 'Automation timer ' + timer.state + ' / every ' + timer.intervalSeconds
+            + 's / allowlisted local templates only: ' + timer.templates.join(', ')
+            + ' / snapshot prompt-only, no automatic capture / no host scheduler, '
+            + 'no external delivery, one server per data dir.');
+        line(parent, 'Last timer tick: ' + (timer.lastTickAt ?? 'none yet')
+            + ' / next timer tick: ' + (timer.nextTickAt
+                ?? (timer.state === 'paused' ? 'paused since ' + (timer.pausedAt ?? 'unknown')
+                    + ' (pause persists across restart)' : 'unknown')));
+        if (timer.lastError) line(parent, 'Last timer error: ' + timer.lastError);
+        if (!timer.missedReports.length) line(parent, 'Missed while off or paused: none reported.');
+        for (const missed of timer.missedReports) {
+            line(parent, 'Missed while off or paused: ' + missed.jobId + ' (' + missed.templateId
+                + ') due since ' + missed.dueSince + ', reported ' + missed.reportedAt
+                + ' — reported once, not burst-executed.');
+        }
+        for (const refused of timer.refusedJobs) {
+            line(parent, 'Not schedulable by timer: ' + refused.jobId + ' — ' + refused.reasons.join('; '));
+        }
+        if (timer.state === 'running') {
+            line(parent, 'Owner timer control.', 'Pause timer', () => show(async detail => {
+                await api('automation/timer/pause', {});
+                line(detail, 'Timer paused. The pause persists across restart.');
+                await jobs(detail);
+            }));
+        } else if (timer.state === 'paused') {
+            line(parent, 'Owner timer control.', 'Resume timer', () => show(async detail => {
+                await api('automation/timer/resume', {});
+                line(detail, 'Timer resumed. First tick 1h after resume; no catch-up burst.');
+                await jobs(detail);
+            }));
+        }
+        line(parent, 'Manual tick runs due jobs now through the same guard.', 'Run manual tick now',
+            () => show(async detail => {
+                const { tick } = await api('automation/tick', {});
+                line(detail, 'Manual tick complete: ' + tick.executedRunIds.length + ' executed, '
+                    + tick.skippedRunIds.length + ' skipped.');
+                await jobs(detail);
+            }));
+    }
+    if (!deadLetter.length) line(parent, 'Dead-letter runs: none.');
+    for (const run of deadLetter) {
+        line(parent, 'Dead-letter: ' + [run.jobId, run.scheduledFor, run.status].join(' / '));
+    }
     if (!entries.length) line(parent, 'No automation jobs configured.');
-    for (const { definition, status } of entries) {
-        const label = [definition.jobId, definition.workflowKind, status].join(' / ');
+    for (const { definition, status, nextRunAt } of entries) {
+        const due = status === 'active' && nextRunAt && nextRunAt <= new Date().toISOString();
+        const label = [definition.jobId, definition.workflowKind, status,
+            nextRunAt ? 'next run ' + nextRunAt + (due ? ' (due/overdue)' : '') : 'next run unknown',
+        ].join(' / ');
         if (status !== 'active') line(parent, label);
         else line(parent, label, 'Pause job', () => show(async detail => {
             await api('automation/jobs/' + encodeURIComponent(definition.jobId) + '/pause', {});

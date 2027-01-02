@@ -599,8 +599,10 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
     // the workspace database); otherwise those routes answer 503.
     // Committee runs share the workforce runtime above; automation
     // observations come from the saved workspace payload where a
-    // real source exists, else honest evidence-missing. Tick is an
-    // explicit endpoint; no uncontrolled timer is started.
+    // real source exists, else honest evidence-missing. WP30-17B:
+    // the hourly allowlist timer starts on listen (first tick
+    // start + 1h, §9.5-1A; snapshot prompt-only, §9.5-2A) and
+    // stops on server close; manual tick is retained.
     const committeeAutomationService = options.committeeAutomationService
         ?? ((options.committeeStorePath || options.automationStorePath)
             ? createCommitteeAutomationService({
@@ -1085,9 +1087,11 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
         }
 
         // Investment committee + durable automation (closure slice
-        // B). Behind the operator gate above when enabled,
-        // loopback-only like every API route. Stores persist beside
-        // the workspace database; tick is explicit (no timer).
+        // B; timer WP30-17B). Behind the operator gate above when
+        // enabled, loopback-only like every API route. Stores
+        // persist beside the workspace database; the hourly
+        // allowlist timer and the manual tick route share one
+        // serialisation guard.
         if (pathname === '/api/v1/investment-committee' || pathname.startsWith('/api/v1/investment-committee/')
             || pathname === '/api/v1/automation' || pathname.startsWith('/api/v1/automation/')) {
             const isCommittee = pathname.startsWith('/api/v1/investment-committee');
@@ -2653,6 +2657,17 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
     server.keepAliveTimeout = 5_000;
     server.maxConnections = 128;
     if (database || backtestWorkspace || runWorkspace) server.once('close', () => { database?.close(); backtestWorkspace?.close(); runWorkspace?.close(); });
+    // WP30-17B timer lifecycle: start when listening (first tick
+    // start + 1h, no start-up burst; a persisted owner pause
+    // schedules nothing), stop when the server closes — graceful
+    // shutdown drains through server.close(), so the timer stops
+    // with it and its unrefed handle never holds the process past
+    // drain. stop() never clears a persisted pause.
+    if (committeeAutomationService?.automationConfigured
+        && typeof committeeAutomationService.startAutomationTimer === 'function') {
+        server.once('listening', () => { void committeeAutomationService.startAutomationTimer(); });
+        server.once('close', () => { committeeAutomationService.stopAutomationTimer?.(); });
+    }
     // Exposed for startDashboardServer's eager fail-closed init and
     // for tests; null when workforce storage is not configured.
     server.workforceService = workforceService;
@@ -2828,6 +2843,14 @@ export async function startDashboardServer(options = {}) {
         }
     }
 
+    // Start the automation timer before listening so the banner
+    // states its true state (running with first tick start + 1h,
+    // or a persisted owner pause). The listening hook in
+    // createDashboardServer is then an idempotent no-op.
+    if (server.committeeAutomationService?.automationConfigured) {
+        await server.committeeAutomationService.startAutomationTimer();
+    }
+
     const missingRuntimeModules = findMissingRuntimeModules(rootDirectory);
     if (missingRuntimeModules.length > 0) {
         output.write(`PFO dashboard warning: generated runtime modules are missing (${missingRuntimeModules.join(', ')}). Run 'pnpm build' and then 'node scripts/dashboard/prepare-calculators.mjs' to regenerate them; dashboard calculator and analytics features will return 404 until then.\n`);
@@ -2838,7 +2861,7 @@ export async function startDashboardServer(options = {}) {
         process.exitCode = 1;
     });
     server.listen(port, '127.0.0.1', () => {
-        output.write(`PFO dashboard: http://127.0.0.1:${port}/\nBacktesting dataset storage: ${backtestWorkspace ? 'enabled' : 'disabled'}\nAI workforce runtime: ${server.workforceService ? `enabled (persisted store ${workforceStorePath}; deterministic local handlers, paid AI gated off)` : 'disabled'}\nInvestment committee: ${server.committeeAutomationService?.committeeConfigured ? `enabled (persisted store ${committeeStorePath}; owner approval always required, no trades executed)` : 'disabled'}\nDurable automation: ${server.committeeAutomationService?.automationConfigured ? `enabled (persisted store ${automationStorePath}; explicit POST /api/v1/automation/tick, no timer)` : 'disabled'}\nOperator authentication: ${operatorAuth.enabled ? 'enabled (local API requires the operator token; browser sign-in available, sessions last 30 minutes)' : 'disabled (loopback-only, no login)'}\nOllama proxy: ${ollamaProxy.enabled ? `enabled (loopback ${ollamaProxy.endpoint}${ollamaProxy.model ? `, model ${ollamaProxy.model}` : ''})` : 'disabled (set PFO_OLLAMA_PROXY_ENABLED=true to enable local Ollama commentary)'}\nPress Ctrl+C to stop.\n`);
+        output.write(`PFO dashboard: http://127.0.0.1:${port}/\nBacktesting dataset storage: ${backtestWorkspace ? 'enabled' : 'disabled'}\nAI workforce runtime: ${server.workforceService ? `enabled (persisted store ${workforceStorePath}; deterministic local handlers, paid AI gated off)` : 'disabled'}\nInvestment committee: ${server.committeeAutomationService?.committeeConfigured ? `enabled (persisted store ${committeeStorePath}; owner approval always required, no trades executed)` : 'disabled'}\nDurable automation: ${server.committeeAutomationService?.automationConfigured ? `enabled (persisted store ${automationStorePath}; hourly timer, 3600s, allowlisted local templates only, snapshot prompt-only, ${server.committeeAutomationService.timerStatusSnapshot?.()?.state === 'paused' ? 'timer PAUSED (persisted owner pause; resume in the review desk, first tick 1h after resume)' : 'first tick 1h after start, no start-up burst'}; manual POST /api/v1/automation/tick retained; no host scheduler, no external delivery, one server per data dir)` : 'disabled'}\nOperator authentication: ${operatorAuth.enabled ? 'enabled (local API requires the operator token; browser sign-in available, sessions last 30 minutes)' : 'disabled (loopback-only, no login)'}\nOllama proxy: ${ollamaProxy.enabled ? `enabled (loopback ${ollamaProxy.endpoint}${ollamaProxy.model ? `, model ${ollamaProxy.model}` : ''})` : 'disabled (set PFO_OLLAMA_PROXY_ENABLED=true to enable local Ollama commentary)'}\nPress Ctrl+C to stop.\n`);
         logger.info('server.listening', { port, backtestingEnabled: Boolean(backtestWorkspace), operatorAuthEnabled: operatorAuth.enabled });
     });
 

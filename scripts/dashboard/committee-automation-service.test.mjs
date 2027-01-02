@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import {
     createPayloadObservationProviders,
+    istCalendarDate,
     resolveAutomationStorePath,
     resolveCommitteeStorePath,
 } from './committee-automation-service.mjs';
@@ -128,6 +129,65 @@ describe('committee/automation store paths and providers', () => {
         const empty = createPayloadObservationProviders(() => null);
         expect(empty.freshness(ctx({ maxAgeHours: 24 })).observedAt).toBeNull();
         expect(empty['failed-import'](ctx({}))).toBeNull();
+        expect(empty['renewal-lookahead'](ctx({ lookaheadWindowDays: 30 }))).toBeNull();
+    });
+
+    it('renewal lookahead derives read-only events from the register on the IST date', () => {
+        // 19:00Z is 00:30 IST next day: the IST date governs.
+        expect(istCalendarDate('2026-12-28T19:00:00.000Z')).toBe('2026-12-29');
+        expect(istCalendarDate('not-a-date')).toBeNull();
+        const registered = {
+            ...payload(),
+            familyObligations: [
+                { id: 'emi', kind: 'emi', label: 'Home EMI', dueDate: '2026-10-05', recurrence: 'monthly' },
+                { id: 'tax', kind: 'tax', label: 'Advance tax', dueDate: '2027-01-15', recurrence: 'none' },
+            ],
+            insurancePolicies: [{
+                id: 'pol-1', policyName: 'Family health', insurer: 'Example Assurance',
+                nextPremiumDate: '2026-12-20', premiumFrequency: 'annual',
+                renewalDate: '2027-01-10', status: 'active',
+            }, {
+                id: 'pol-2', policyName: 'Closed policy', insurer: 'Example Assurance',
+                nextPremiumDate: '2027-01-01', premiumFrequency: 'annual', status: 'closed',
+            }],
+        };
+        const providers = createPayloadObservationProviders(
+            () => ({ payload: registered, updatedAt: UPDATED_AT }));
+        const observation = providers['renewal-lookahead'](
+            { input: { lookaheadWindowDays: 30 }, asOf: '2026-12-28T19:00:00.000Z' });
+        expect(observation.asOfDate).toBe('2026-12-29');
+        expect(observation.windowDays).toBe(30);
+        // Latest past occurrence once per recurring item (overdue),
+        // then in-window occurrences; closed policy excluded.
+        expect(observation.events.map((event) => `${event.date} ${event.label}`)).toEqual([
+            '2026-12-05 Home EMI',
+            '2026-12-20 Family health premium (Example Assurance)',
+            '2027-01-05 Home EMI',
+            '2027-01-10 Family health renewal (Example Assurance)',
+            '2027-01-15 Advance tax',
+        ]);
+        // Missing owner window, unrecorded register, and malformed
+        // register all fail closed as missing evidence.
+        expect(providers['renewal-lookahead']({ input: {}, asOf: NOW })).toBeNull();
+        expect(providers['renewal-lookahead'](
+            { input: { lookaheadWindowDays: 0 }, asOf: NOW })).toBeNull();
+        const unrecorded = createPayloadObservationProviders(
+            () => ({ payload: payload(), updatedAt: UPDATED_AT }));
+        expect(unrecorded['renewal-lookahead'](
+            { input: { lookaheadWindowDays: 30 }, asOf: NOW })).toBeNull();
+        const malformed = createPayloadObservationProviders(() => ({
+            payload: { ...payload(), familyObligations: [{ label: 'Broken', dueDate: '2027-02-30', recurrence: 'none' }] },
+            updatedAt: UPDATED_AT,
+        }));
+        expect(malformed['renewal-lookahead'](
+            { input: { lookaheadWindowDays: 30 }, asOf: NOW })).toBeNull();
+        // An explicitly recorded empty register is real evidence.
+        const emptyRegister = createPayloadObservationProviders(() => ({
+            payload: { ...payload(), familyObligations: [], insurancePolicies: [] },
+            updatedAt: UPDATED_AT,
+        }));
+        expect(emptyRegister['renewal-lookahead'](
+            { input: { lookaheadWindowDays: 30 }, asOf: NOW }).events).toEqual([]);
     });
 });
 
@@ -241,5 +301,103 @@ describe('committee/automation HTTP wiring', () => {
         expect(response.status).toBe(500);
         expect(await readFile(storePath, 'utf8')).toContain('deadbeef');
         expect(original === null || typeof original === 'string').toBe(true);
+    });
+});
+
+describe('WP30-17B automation timer wiring (§9.5 1A/2A)', () => {
+    const LATER = '2026-12-28T06:30:00.000Z'; // NOW + 3h
+    const definition = (jobId, workflowKind, input) => ({
+        jobId, workflowKind,
+        schedule: { kind: 'interval', everyMinutes: 60, anchorAt: '2026-12-28T03:00:00.000Z' },
+        overlapPolicy: 'skip', misfirePolicy: 'run-once',
+        retry: { maxAttempts: 1, baseDelayMs: 60_000, maxDelayMs: 60_000 },
+        input,
+    });
+    const close = (server) => {
+        servers.splice(servers.indexOf(server), 1);
+        return new Promise((resolve) => server.close(resolve));
+    };
+
+    it('starts on listen at start+1h, reports missed once on restart, pause persists', async () => {
+        const first = await startServer();
+        const started = await startServer(configured(first.directory), first.directory);
+        const directory = first.directory;
+        for (const job of [
+            definition('data.freshness', 'freshness', { maxAgeHours: 24 }),
+            definition('snapshot.prompt', 'snapshot', { maxAgeHours: 24 }),
+            definition('risk.monitor', 'risk-monitor', {}),
+        ]) {
+            expect((await postJson(started.origin, '/api/v1/automation/jobs', { definition: job })).status).toBe(201);
+        }
+        let timer = (await (await fetch(`${started.origin}/api/v1/automation/timer`)).json());
+        expect(timer.snapshotPromptOnly).toBe(true);
+        expect(timer.hostScheduler).toBe(false);
+        expect(timer.externalDelivery).toBe(false);
+        expect(timer.timer.state).toBe('running');
+        expect(timer.timer.intervalSeconds).toBe(3600);
+        expect(timer.timer.templates).toEqual([
+            'data-freshness-check', 'snapshot-capture-prompt', 'backup-verification',
+            'reconciliation-report', 'renewal-lookahead',
+        ]);
+        // §9.5-1A: first tick start + 1h, nothing executed at start.
+        expect(timer.timer.lastTickAt).toBeNull();
+        expect(timer.timer.nextTickAt).toBe('2026-12-28T04:30:00.000Z');
+        expect((await (await fetch(`${started.origin}/api/v1/automation/runs`)).json()).runs).toEqual([]);
+        // Non-allowlisted legacy kind is listed not-schedulable.
+        expect(timer.timer.refusedJobs.map((entry) => entry.jobId)).toEqual(['risk.monitor']);
+        await close(started.server);
+
+        // Restart 3h later: missed reported once per eligible job,
+        // zero burst executions, cadence resumes from restart.
+        const restarted = await startServer(
+            configured(directory, { workforceNow: () => LATER }), directory);
+        timer = (await (await fetch(`${restarted.origin}/api/v1/automation/timer`)).json());
+        expect(timer.timer.state).toBe('running');
+        expect(timer.timer.nextTickAt).toBe('2026-12-28T07:30:00.000Z');
+        expect(timer.timer.missedReports.map((entry) => entry.jobId).sort())
+            .toEqual(['data.freshness', 'snapshot.prompt']);
+        expect((await (await fetch(`${restarted.origin}/api/v1/automation/runs`)).json()).runs).toEqual([]);
+
+        // Pause: exact-keys discipline, audited, persisted.
+        expect((await postJson(restarted.origin, '/api/v1/automation/timer/pause', { extra: 1 })).status).toBe(400);
+        const paused = await postJson(restarted.origin, '/api/v1/automation/timer/pause', {});
+        expect(paused.status).toBe(200);
+        expect((await paused.json()).timer.state).toBe('paused');
+        expect((await postJson(restarted.origin, '/api/v1/automation/timer/pause', {})).status).toBe(409);
+        expect((await fetch(`${restarted.origin}/api/v1/automation/timer/pause`)).status).toBe(405);
+        const audit = (await (await fetch(`${restarted.origin}/api/v1/automation/audit`)).json()).audit;
+        expect(audit.some((entry) => entry.action === 'timer.paused')).toBe(true);
+
+        // Manual tick retained while paused, same guard; the
+        // snapshot template only records a prompt outcome — no
+        // snapshot is captured (§9.5-2A).
+        const ticked = await postJson(restarted.origin, '/api/v1/automation/tick', { asOf: LATER });
+        expect(ticked.status).toBe(200);
+        const runs = (await (await fetch(`${restarted.origin}/api/v1/automation/runs`)).json()).runs;
+        const snapshotRun = runs.find((run) => run.jobId === 'snapshot.prompt');
+        expect(snapshotRun.output.workflow).toBe('snapshot');
+        expect(snapshotRun.output.checksumVerified).toBeNull();
+        await close(restarted.server);
+
+        // Pause survives restart: still paused, nothing scheduled.
+        const pausedRestart = await startServer(
+            configured(directory, { workforceNow: () => LATER }), directory);
+        timer = (await (await fetch(`${pausedRestart.origin}/api/v1/automation/timer`)).json());
+        expect(timer.timer.state).toBe('paused');
+        expect(timer.timer.nextTickAt).toBeNull();
+        expect(timer.timer.pausedAt).toBe(LATER);
+        const resumed = await postJson(pausedRestart.origin, '/api/v1/automation/timer/resume', {});
+        expect(resumed.status).toBe(200);
+        const resumedTimer = (await resumed.json()).timer;
+        expect(resumedTimer.state).toBe('running');
+        expect(resumedTimer.nextTickAt).toBe('2026-12-28T07:30:00.000Z');
+        const auditAfter = (await (await fetch(`${pausedRestart.origin}/api/v1/automation/audit`)).json()).audit;
+        expect(auditAfter.some((entry) => entry.action === 'timer.resumed')).toBe(true);
+    });
+
+    it('answers 503 for the timer when automation is unconfigured', async () => {
+        const bare = await startServer();
+        expect((await fetch(`${bare.origin}/api/v1/automation/timer`)).status).toBe(503);
+        expect((await postJson(bare.origin, '/api/v1/automation/timer/pause', {})).status).toBe(503);
     });
 });

@@ -68,28 +68,22 @@ Local, deterministic automation for PFO OS (Mission R Day 8).
   serialisation); one server process per automation store —
   cross-process tick safety is not claimed.
 
-    **Classification: PARTIAL — package implemented+tested, timer
-    unwired.** The shipped server still ticks only via explicit
-    `POST /api/v1/automation/tick` and its startup banner ("no
-    timer") stays truthful until the wiring slice lands. First
-    tick at start + 1h (no start-up burst) and snapshot
-    prompt-only are the §9.5 **recommended, not yet owner-decided**
-    defaults, implemented fail-closed; the wiring slice must record
-    the owner's §9.5 decision before/at wiring and must not enable
-    automatic snapshot capture without explicit confirmation.
-
-    Opt-in host wiring (WP30-17-B, the last `serve.mjs` slice,
-    after the goals route merges; not wired in this package prep
-    slice): construct `createAutomationTimer({ automation })` over
-    the server's existing durable automation instance, `start()`
-    after listen (respecting a restored pause), `stop()` on
-    graceful shutdown without breaking the second-signal contract
-    (the interval handle is also `unref`ed), update the startup
-    banner to state the 1h cadence + allowlist + one-server
-    assumption, and surface `status()` (last/next tick, missed,
-    refused, dead-letter via the existing route) in the review
-    desk with pause/resume and manual tick retained through the
-    same guard. The renewal-lookahead observation provider must
-    derive events read-only from the obligations calendar and the
-    local (IST) calendar date; until it exists the builtin handler
-    reports honest `evidence-missing`, never a fabricated pass.
+    **Classification: PARTIAL scope — timer wired (WP30-17B).**
+    The shipped server starts the timer on listen (first tick
+    start + 1h, no start-up burst; §9.5-1A) and stops it on
+    server close/graceful shutdown; the startup banner states
+    the 1h cadence, allowlist, prompt-only snapshot (§9.5-2A,
+    no automatic capture), and one-server-per-data-dir posture.
+    The review desk surfaces `status()` (last/next tick, missed,
+    refused/not-schedulable, dead-letter) with persisted
+    pause/resume and manual tick retained through the same
+    guard (`GET /api/v1/automation/timer`,
+    `POST /api/v1/automation/timer/pause|resume`, empty body
+    only). The renewal-lookahead provider derives events
+    read-only from the recorded obligations register
+    (`familyObligations`/`insurancePolicies`) and the IST
+    calendar date; an unrecorded or malformed register reports
+    honest `evidence-missing`, never a fabricated pass. Still
+    PARTIAL scope: prompt-only snapshots, no host scheduler,
+    no external delivery, one server per data dir —
+    cross-process tick safety is not claimed.
