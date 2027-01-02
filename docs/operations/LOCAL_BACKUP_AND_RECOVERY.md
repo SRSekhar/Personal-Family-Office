@@ -121,14 +121,26 @@ these disclosures, and a pass must be read with them:
 
 The SQLite drill copies the backup into an isolated temp directory,
 opens it as a live workspace, then **re-backs it up and reopens that
-re-backup**: the report's `roundTrip` evidence requires the canonical
-payload SHA-256 and every collection count to match exactly, with no
-export enablement appearing. The scheduled wrapper
+re-backup**: the report's `roundTrip` evidence requires the payload
+SHA-256 and every collection count to match exactly, with no export
+enablement carried. The hash basis is labelled
+`canonical-json-of-raw-payload-json` and is judged on the **raw
+stored `payload_json`** of the drilled copy and of the re-backup —
+unknown fields and the stored `exportedAt` included — never on the
+validated payload, which strips unknown keys (including
+`contextPackExportEnablement`) and regenerates an unusable
+`exportedAt`. A backup that fails verification is never drilled:
+the drill is refused with the raw evidence attached, so no PASS
+drill line can appear beside a failed verification. Bridge-record
+evidence likewise distinguishes absent records (`null` counts,
+never zero) from present-but-malformed records
+(`bridgeRecordsMalformed`, hash-only unknown). The scheduled wrapper
 (`scheduled-backup-verification.mjs`) records side-store bundle
 counts in its status summary alongside SQLite/managed/drill counts,
 plus the same disclosures in short form; a legacy directory with no
-side-store bundle reports that not-ok entry in the summary even when
-the overall run passes, so bundle coverage is never hidden.
+side-store bundle yet reports `noBundle` in the summary (named as
+such beside a PASS, never as a 0/1 failed-bundle count), distinct
+from an invalid bundle, so bundle coverage is never hidden.
 
 ## Create a portable backup
 

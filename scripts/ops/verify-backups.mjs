@@ -77,34 +77,97 @@ export const BACKUP_VERIFICATION_DISCLOSURES = Object.freeze([
     'Side stores have no single-writer/CAS guarantee (A01-C06-01 disclosure): run one writer; a verified bundle does not prove concurrent writers were safe.',
 ]);
 
+/**
+ * Canonical JSON for hashing. Only JSON-representable values are
+ * accepted: undefined, functions, symbols, bigints and non-finite
+ * numbers throw instead of silently canonicalising to ''/'null'
+ * (which would collide distinct payloads under one hash). -0 is
+ * kept distinct from 0, as JSON.parse preserves it.
+ */
 function canonicalJson(value) {
-    if (value === null || typeof value !== 'object') return JSON.stringify(value);
+    if (value === null) return 'null';
+    if (typeof value === 'number') {
+        if (!Number.isFinite(value))
+            throw new TypeError('canonicalJson: non-finite numbers have no JSON representation.');
+        return Object.is(value, -0) ? '-0' : JSON.stringify(value);
+    }
+    if (typeof value === 'string' || typeof value === 'boolean') return JSON.stringify(value);
     if (Array.isArray(value)) return '[' + value.map(canonicalJson).join(',') + ']';
-    return '{' + Object.keys(value).sort().map((key) => JSON.stringify(key) + ':' + canonicalJson(value[key])).join(',') + '}';
+    if (typeof value === 'object')
+        return '{' + Object.keys(value).sort().map((key) => JSON.stringify(key) + ':' + canonicalJson(value[key])).join(',') + '}';
+    throw new TypeError(`canonicalJson: ${typeof value} has no JSON representation.`);
 }
+
+/**
+ * SHA-256 basis label carried beside every payloadSha256 in the
+ * report: the hash is over the canonical JSON of the RAW stored
+ * payload_json, exactly as parsed — unknown fields included and
+ * exportedAt as stored. It is never the hash of the validated
+ * payload (validation strips unknown keys such as
+ * contextPackExportEnablement and regenerates an unusable
+ * exportedAt, so a validated-payload hash could neither detect
+ * carried enablement nor be compared across the drill boundary).
+ */
+export const PAYLOAD_SHA256_BASIS = 'canonical-json-of-raw-payload-json';
 
 export function payloadSha256(payload) {
     return createHash('sha256').update(canonicalJson(payload), 'utf8').digest('hex');
 }
 
 /**
- * 15C evidence for a workspace payload. Absent bridge records report
- * null counts (missing is not zero). Enablement must never be
+ * 15C evidence for a RAW workspace payload (as stored in
+ * payload_json, before validation strips unknown keys). Absent
+ * bridge records report null counts (missing is not zero).
+ * Present-but-malformed records are named as malformed with null
+ * counts for the malformed parts — never overstated as usable
+ * records, and hashOnlyShareLog is null (unknown), not true, when
+ * there is no share-log array to judge. Enablement must never be
  * carried: its presence is reported so verification can fail closed.
  */
 export function contextPackEvidence(payload) {
-    const records = payload?.contextPackBridgeRecords;
-    const present = records !== undefined && records !== null && typeof records === 'object';
-    const shareLog = present && Array.isArray(records.shareLog) ? records.shareLog : null;
-    const inbox = present && Array.isArray(records.inbox) ? records.inbox : null;
+    const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+    const records = isObject(payload) ? payload.contextPackBridgeRecords : undefined;
+    const present = records !== undefined;
+    const shareLog = isObject(records) && Array.isArray(records.shareLog) ? records.shareLog : null;
+    const inbox = isObject(records) && Array.isArray(records.inbox) ? records.inbox : null;
     return {
         bridgeRecordsPresent: present,
+        bridgeRecordsMalformed: present && (shareLog === null || inbox === null),
         shareLogEntryCount: shareLog === null ? null : shareLog.length,
         inboxRecordCount: inbox === null ? null : inbox.length,
         quarantinedCount: inbox === null ? null : inbox.filter((r) => r?.status === 'quarantined').length,
-        hashOnlyShareLog: shareLog === null ? null : shareLog.every((e) => typeof e?.packHash === 'string' && e.packHash.length > 0 && !('pack' in e) && !('fields' in e) && !('content' in e)),
-        exportEnablementCarried: Boolean(payload) && Object.prototype.hasOwnProperty.call(payload, 'contextPackExportEnablement'),
+        hashOnlyShareLog: shareLog === null ? null : shareLog.every((e) => isObject(e) && typeof e.packHash === 'string' && e.packHash.length > 0 && !('pack' in e) && !('fields' in e) && !('content' in e)),
+        exportEnablementCarried: isObject(payload) && Object.prototype.hasOwnProperty.call(payload, 'contextPackExportEnablement'),
     };
+}
+
+/**
+ * Parse the RAW stored workspace payload_json of a SQLite backup
+ * file, read-only, without opening it as a live WorkspaceDatabase
+ * (whose validation strips unknown keys and whose migrations may
+ * rewrite the row). Returns null when there is no readable
+ * snapshot row. This is the only payload form enablement and
+ * hash evidence may be judged on.
+ */
+function readRawWorkspacePayload(filePath) {
+    let database;
+    try {
+        database = new DatabaseSync(filePath, { readOnly: true });
+        const row = database
+            .prepare('SELECT payload_json FROM workspace_snapshot WHERE singleton = 1')
+            .get();
+        if (!row) return null;
+        const parsed = JSON.parse(row.payload_json);
+        return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+    } catch {
+        return null;
+    } finally {
+        try {
+            database?.close();
+        } catch {
+            /* already closed */
+        }
+    }
 }
 
 function usageError(message) {
@@ -574,7 +637,10 @@ async function verifySqliteBackup(filePath, filename) {
                     ? familyWealth.parsed.liabilities.length : null,
                 accountLinksPresent: accountLinks.present,
                 accountLinkCount: accountLinks.present ? accountLinks.parsed.length : null,
+                // Raw stored payload (see PAYLOAD_SHA256_BASIS):
+                // unknown fields and stored exportedAt included.
                 payloadSha256: payload ? payloadSha256(payload) : null,
+                payloadSha256Basis: PAYLOAD_SHA256_BASIS,
                 contextPack: payload ? contextPackEvidence(payload) : null,
                 restoreDrillRecordPresent: Boolean(payload?.restoreDrillRecord),
             };
@@ -604,6 +670,32 @@ async function drillSqliteBackup(filePath, filename, WorkspaceDatabase) {
     try {
         const copyPath = join(scratch, filename);
         await copyFile(filePath, copyPath);
+        // Judge enablement and the round-trip hash on the RAW
+        // stored payload_json of the drilled copy, read before
+        // opening it live: getWorkspace() returns the validated
+        // payload, which strips contextPackExportEnablement and
+        // every other unknown key and regenerates an unusable
+        // exportedAt — checking that form could never fail, and
+        // hashing it would not compare like with like.
+        const rawPayload = readRawWorkspacePayload(copyPath);
+        if (!rawPayload)
+            return {
+                filename,
+                ok: false,
+                problems: ['Restored workspace contains no readable raw snapshot payload.'],
+            };
+        const rawContextPack = contextPackEvidence(rawPayload);
+        if (rawContextPack.exportEnablementCarried)
+            return {
+                filename,
+                ok: false,
+                problems: [
+                    'Drill refused: the backup raw payload carries contextPackExportEnablement; restore must never enable 15C export.',
+                ],
+                payloadSha256: payloadSha256(rawPayload),
+                payloadSha256Basis: PAYLOAD_SHA256_BASIS,
+                contextPack: rawContextPack,
+            };
         const database = new WorkspaceDatabase(copyPath);
         try {
             const integrity = database.checkIntegrity();
@@ -627,30 +719,43 @@ async function drillSqliteBackup(filePath, filename, WorkspaceDatabase) {
             const familyWealth = database.getFamilyWealth();
             const accountLinks = database.getAccountLinks();
             // N9 round-trip evidence: re-backup the drilled copy and
-            // reopen that backup in isolation; payload hash and
-            // collection counts must match exactly, and the round
-            // trip must not introduce export enablement.
-            const beforeHash = payloadSha256(workspace.payload);
+            // reopen that backup in isolation; the RAW payload hash
+            // (both sides raw payload_json — unknown fields and
+            // stored exportedAt included, no validated-form
+            // regeneration) and collection counts must match
+            // exactly, and neither raw payload may carry export
+            // enablement.
+            const beforeHash = payloadSha256(rawPayload);
             const beforeCounts = workspaceCollectionCounts(workspace.payload);
             const rebackup = await database.createOnlineBackup();
+            // Raw re-backup payload first, before reopening it live
+            // can migrate/rewrite the row.
+            const rawRebackupPayload = readRawWorkspacePayload(rebackup.path);
             const reopened = new WorkspaceDatabase(rebackup.path);
             let roundTrip;
             try {
                 const reopenedWorkspace = reopened.getWorkspace();
-                const afterHash = reopenedWorkspace ? payloadSha256(reopenedWorkspace.payload) : null;
+                const afterHash = rawRebackupPayload ? payloadSha256(rawRebackupPayload) : null;
                 const afterCounts = reopenedWorkspace ? workspaceCollectionCounts(reopenedWorkspace.payload) : null;
+                const rebackupEnablement = rawRebackupPayload
+                    ? contextPackEvidence(rawRebackupPayload).exportEnablementCarried
+                    : null;
                 roundTrip = {
                     payloadSha256: beforeHash,
                     rebackupPayloadSha256: afterHash,
-                    payloadHashMatches: afterHash === beforeHash,
+                    payloadSha256Basis: PAYLOAD_SHA256_BASIS,
+                    payloadHashMatches: afterHash !== null && afterHash === beforeHash,
                     collectionCountsMatch: JSON.stringify(afterCounts) === JSON.stringify(beforeCounts),
-                    exportEnablementCarried: reopenedWorkspace ? contextPackEvidence(reopenedWorkspace.payload).exportEnablementCarried : null,
+                    drilledCopyExportEnablementCarried: rawContextPack.exportEnablementCarried,
+                    rebackupExportEnablementCarried: rebackupEnablement,
+                    exportEnablementCarried:
+                        rawContextPack.exportEnablementCarried || rebackupEnablement,
                 };
             } finally {
                 reopened.close();
             }
             if (!roundTrip.payloadHashMatches || !roundTrip.collectionCountsMatch || roundTrip.exportEnablementCarried) {
-                return { filename, ok: false, problems: ['Restore round-trip evidence mismatch: re-backup payload hash/counts differ or export enablement appeared.'], roundTrip };
+                return { filename, ok: false, problems: ['Restore round-trip evidence mismatch: re-backup raw payload hash/counts differ or export enablement is carried.'], roundTrip };
             }
             return {
                 filename,
@@ -668,7 +773,8 @@ async function drillSqliteBackup(filePath, filename, WorkspaceDatabase) {
                 accountLinksPresent: Boolean(accountLinks),
                 accountLinkCount: accountLinks ? accountLinks.accountLinks.length : null,
                 payloadSha256: beforeHash,
-                contextPack: contextPackEvidence(workspace.payload),
+                payloadSha256Basis: PAYLOAD_SHA256_BASIS,
+                contextPack: rawContextPack,
                 restoreDrillRecordPresent: Boolean(workspace.payload.restoreDrillRecord),
                 roundTrip,
             };
@@ -732,6 +838,7 @@ async function main(argv) {
                 kind: bundle.kind,
                 createdAt: bundle.createdAt,
                 ok: true,
+                status: 'verified',
                 stores: bundle.stores.map((store) => ({ id: store.id, status: store.status })),
                 // Automation pause state travels verbatim inside the
                 // durable-automation store; report its bundle status
@@ -741,12 +848,18 @@ async function main(argv) {
             });
         }
         for (const invalid of listed.invalid) {
-            report.sideStores.push({ id: invalid.id, ok: false, problems: [invalid.error] });
+            report.sideStores.push({ id: invalid.id, ok: false, status: 'invalid', problems: [invalid.error] });
             failed = true;
         }
         if (listed.backups.length === 0 && listed.invalid.length === 0) {
+            // No bundle yet (legacy directory) is not a failed
+            // bundle: status 'no-bundle' distinguishes it from
+            // 'invalid' so summaries never read as 0/1 passed
+            // beside an overall PASS. ok stays false — coverage
+            // is absent, not verified — but the run does not fail.
             report.sideStores.push({
                 ok: false,
+                status: 'no-bundle',
                 problems: [`No side-store bundles found in ${backupsDir}; the five server side stores are not covered until the next online backup creates one.`],
             });
         }
@@ -758,6 +871,24 @@ async function main(argv) {
                 kind: 'sqlite',
                 ok: false,
                 problems: [`Drill target ${args.drill} was not found among verified backups.`],
+            });
+            failed = true;
+        } else if (!report.sqlite.find((entry) => entry.filename === target)?.ok) {
+            // Never drill (and never PASS-drill) a backup that
+            // failed verification — e.g. one carrying 15C export
+            // enablement, which validated-form opening would
+            // silently strip. Same refusal as managed drills.
+            const verified = report.sqlite.find((entry) => entry.filename === target);
+            report.drills.push({
+                kind: 'sqlite',
+                filename: target,
+                ok: false,
+                problems: [
+                    `Drill refused: the backup failed verification${verified?.problems?.length ? ` (${verified.problems.join(' ')})` : ''}.`,
+                ],
+                payloadSha256: verified?.payloadSha256 ?? null,
+                payloadSha256Basis: PAYLOAD_SHA256_BASIS,
+                contextPack: verified?.contextPack ?? null,
             });
             failed = true;
         } else {
@@ -869,7 +1000,9 @@ async function main(argv) {
             lines.push(
                 result.ok
                     ? `PASS side-stores ${result.id} (${result.kind}, created ${result.createdAt})`
-                    : `FAIL side-stores ${result.id ?? ''}: ${result.problems.join(' ')}`,
+                    : result.status === 'no-bundle'
+                      ? `NOTE side-stores: no bundle yet (not a failed bundle): ${result.problems.join(' ')}`
+                      : `FAIL side-stores ${result.id ?? ''}: ${result.problems.join(' ')}`,
             );
         }
         for (const result of report.managed) {
@@ -883,7 +1016,7 @@ async function main(argv) {
             if (result.kind === 'sqlite') {
                 lines.push(
                     result.ok
-                        ? `PASS drill sqlite ${result.filename}: restored in isolation, integrity ok, round-trip hash/counts match, schema v${result.schemaVersion}, ${result.recordCount} records, ${result.investmentTransactionCount} investment transactions, ${result.ledgerImportTemplateCount} import templates, ${result.ledgerPendingReviewItemCount} pending-review items, ${result.ledgerReconciliationHistoryEntryCount} reconciliation-history entries`
+                        ? `PASS drill sqlite ${result.filename}: restored in isolation, integrity ok, round-trip raw-payload hash/counts match, schema v${result.schemaVersion}, ${result.recordCount} records, ${result.investmentTransactionCount} investment transactions, ${result.ledgerImportTemplateCount} import templates, ${result.ledgerPendingReviewItemCount} pending-review items, ${result.ledgerReconciliationHistoryEntryCount} reconciliation-history entries`
                         : `FAIL drill sqlite ${result.filename ?? ''}: ${result.problems.join(' ')}`,
                 );
             } else {

@@ -98,14 +98,19 @@ describe('scheduled backup verification', () => {
         ]);
         expect(run.code).toBe(0);
         expect(run.stdout).toContain('PASS scheduled verification');
+        // No bundle yet is named as such beside the PASS, never
+        // as a 0/1 failed-bundle count.
+        expect(run.stdout).toContain('no side-store bundle yet (legacy directory, not a failed bundle)');
+        expect(run.stdout).not.toContain('0/1 side-store bundles');
         const status = JSON.parse(await readFile(statusFile, 'utf8'));
         expect(status.format).toBe('PFO-BACKUP-VERIFICATION-STATUS');
         expect(status.ok).toBe(true);
         expect(status.summary.sqlite).toEqual({ checked: 1, passed: 1 });
         expect(status.summary.drills).toEqual({ checked: 1, passed: 1 });
-        // N9: side-store coverage is in the summary (legacy dir with
-        // no bundle reports the not-ok entry) plus disclosures.
-        expect(status.summary.sideStores).toEqual({ checked: 1, passed: 0 });
+        // N9: side-store coverage is in the summary, with the
+        // legacy no-bundle state distinguished from a failed
+        // bundle, plus disclosures.
+        expect(status.summary.sideStores).toEqual({ checked: 0, passed: 0, failed: 0, noBundle: 1 });
         expect(status.disclosures).toContain('physical-two-device-drill-not-performed');
         expect(status.disclosures).toContain('restore-never-enables-15c-export');
         expect(status.stale).toBe(false);

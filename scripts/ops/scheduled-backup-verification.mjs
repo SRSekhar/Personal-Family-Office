@@ -451,14 +451,30 @@ function summarize(report) {
         checked: Array.isArray(list) ? list.length : 0,
         passed: Array.isArray(list) ? list.filter((entry) => entry.ok).length : 0,
     });
+    // N9: side-store bundles are part of the verdict, so their
+    // counts belong in the status summary too — omitting them hid
+    // bundle coverage from monitors. A legacy directory with no
+    // bundle yet is distinguished from a failed (invalid) bundle:
+    // it counts under noBundle, not as a checked-and-failed bundle,
+    // so a passing run never reads as "0/1 side-store bundles".
+    const sideStoreEntries = Array.isArray(report.sideStores) ? report.sideStores : [];
+    const noBundle = sideStoreEntries.filter(
+        (entry) =>
+            entry.status === 'no-bundle' ||
+            (entry.status === undefined &&
+                !entry.ok &&
+                (entry.problems ?? []).some((problem) => /No side-store bundles found/u.test(problem))),
+    ).length;
+    const sideStoresPassed = sideStoreEntries.filter((entry) => entry.ok).length;
+    const sideStoresFailed = sideStoreEntries.length - sideStoresPassed - noBundle;
     return {
         sqlite: count(report.sqlite),
-        // N9: side-store bundles are part of the verdict, so their
-        // counts belong in the status summary too — omitting them
-        // hid bundle coverage from monitors. Note a legacy directory
-        // with no bundle reports one not-ok entry here while the
-        // overall run can still pass (see verify-backups.mjs).
-        sideStores: count(report.sideStores),
+        sideStores: {
+            checked: sideStoresPassed + sideStoresFailed,
+            passed: sideStoresPassed,
+            failed: sideStoresFailed,
+            noBundle,
+        },
         managed: count(report.managed),
         drills: count(report.drills),
     };
@@ -657,9 +673,13 @@ async function main(argv) {
             // only (see header). Re-run verify-backups for detail.
         };
         await writeAtomically(settings.statusFile, JSON.stringify(status, null, 2) + '\n');
+        const sideStoreSummary =
+            status.summary?.sideStores?.noBundle > 0 && status.summary.sideStores.checked === 0
+                ? 'no side-store bundle yet (legacy directory, not a failed bundle)'
+                : `${status.summary?.sideStores?.passed ?? 0}/${status.summary?.sideStores?.checked ?? 0} side-store bundles`;
         process.stdout.write(
             ok
-                ? `PASS scheduled verification: ${status.summary.sqlite.passed}/${status.summary.sqlite.checked} SQLite, ${status.summary.sideStores.passed}/${status.summary.sideStores.checked} side-store bundles, ` +
+                ? `PASS scheduled verification: ${status.summary.sqlite.passed}/${status.summary.sqlite.checked} SQLite, ${sideStoreSummary}, ` +
                       `${status.summary.drills.passed}/${status.summary.drills.checked} drills; status written to ${settings.statusFile}.\n`
                 : `FAIL scheduled verification: ${problems.join(' ')} Status written to ${settings.statusFile}.\n`,
         );
