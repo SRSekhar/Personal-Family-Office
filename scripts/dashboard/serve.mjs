@@ -87,6 +87,7 @@ import {
 import { explainResearchScreen } from './research-screening.mjs';
 import { PRINT_REPORT_PACK_BODY_LIMIT_BYTES, composePrintReportPack } from './print-report-pack.mjs';
 import { SCENARIO_COMPARE_BODY_LIMIT_BYTES, compareScenarios } from './scenario-compare.mjs';
+import { GOAL_EARMARKING_BODY_LIMIT_BYTES, analyzeGoalEarmarkingRequest } from './goal-earmarking.mjs';
 import { REQUEST_ID_HEADER, createServerLogger, logRequest, newRequestId } from './server-log.mjs';
 import { createGracefulShutdown } from './graceful-shutdown.mjs';
 import { HEALTH_PATH, READINESS_PATH, buildHealthProbeStatus, buildHealthStatus, buildReadinessProbeStatus, buildReadinessStatus, verifyDatabaseStartup } from './server-health.mjs';
@@ -1496,6 +1497,27 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                 return;
             }
             sendJson(response, 404, { error: 'Unknown local scenarios endpoint.' }); return;
+        }
+
+        if (pathname.startsWith('/api/v1/goals/')) {
+            if (!isSafeLocalApiRequest(request)) { sendJson(response, 403, { error: 'Goals API accepts requests only from this local dashboard origin.' }); return; }
+            if (pathname === '/api/v1/goals/earmarking/analyze' && request.method === 'POST') {
+                if (!hasJsonContentType(request)) { sendJson(response, 415, { error: 'Content-Type must be application/json.' }); return; }
+                try {
+                    const body = await readJsonRequest(request, GOAL_EARMARKING_BODY_LIMIT_BYTES);
+                    sendJson(response, 200, await analyzeGoalEarmarkingRequest(body, {
+                        // Stored goals/asset values load from the saved
+                        // workspace payload only, never browser input;
+                        // a caller-supplied body needs no database.
+                        loadStoredPayload: () => (database ? database.getWorkspace()?.payload ?? null : null),
+                    }));
+                } catch (error) {
+                    const status = Number.isInteger(error?.statusCode) ? error.statusCode : 400;
+                    sendJson(response, status, { error: error instanceof Error ? error.message : 'Goal earmarking could not be analyzed.' });
+                }
+                return;
+            }
+            sendJson(response, 404, { error: 'Unknown local goals endpoint.' }); return;
         }
 
         if (pathname.startsWith('/api/v1/research/')) {
