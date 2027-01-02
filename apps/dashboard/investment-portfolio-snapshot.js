@@ -98,7 +98,7 @@ const PAISA_TOLERANCE = 1e-6;
  *   instances. `Identifier`, `Money`, `Currency`, `FamilyMember`,
  *   `FamilyInstitution`, `FamilyAccount`, `ManualAssetHolding`,
  *   `InvestmentAccountType` (from `@pfo/models` / `@pfo/core`).
- * @returns {{ input: object, excluded: Array, notes: Array }}
+ * @returns {{ input: object, excluded: Array, notes: Array, omissions: Array }}
  */
 export function buildPortfolioSnapshotInput(data, taxonomy, models) {
     if (data === null || typeof data !== 'object') {
@@ -177,6 +177,14 @@ export function buildPortfolioSnapshotInput(data, taxonomy, models) {
 
     const excluded = [];
     const notes = [];
+    // Structured omissions (WP30-08 serve object): wealth silently
+    // left out of the input without an `excluded` entry (cash that
+    // cannot join the snapshot). A consumer presenting a household
+    // total must suppress it naming these, never present the
+    // included-items sum as complete. Cash with no opening balance
+    // or a negative balance is not an omission: it enters as null
+    // and suppresses the dependent total in the analysis itself.
+    const omissions = [];
 
     // Included family accounts: currency must match and the account must
     // belong to a known member and institution (the registry validator
@@ -491,24 +499,27 @@ export function buildPortfolioSnapshotInput(data, taxonomy, models) {
     const cash = [];
     for (const cashAccount of cashLedger.investmentCashAccounts) {
         if (cashAccount.currency !== currency) {
-            notes.push(
+            omissions.push(
                 `Cash account ${cashAccount.name} is in ${cashAccount.currency}, not ${currency}, so it is not included in this snapshot.`,
             );
+            notes.push(omissions[omissions.length - 1]);
             continue;
         }
         // The join, as for positions: cash enters the snapshot only
         // through a `linked` account link, under the FAMILY account id.
         const familyAccountId = familyAccountIdByLedgerAccountId.get(cashAccount.investmentAccountId);
         if (familyAccountId === undefined) {
-            notes.push(
+            omissions.push(
                 `Cash account ${cashAccount.name} is linked to investment account ${cashAccount.investmentAccountId}, which is not linked to a family account; link it in Account linking to include its cash in the snapshot.`,
             );
+            notes.push(omissions[omissions.length - 1]);
             continue;
         }
         if (!includedAccountIds.has(familyAccountId)) {
-            notes.push(
+            omissions.push(
                 `Cash account ${cashAccount.name} is linked to investment account ${cashAccount.investmentAccountId}, whose linked family account ${familyAccountId} is not included in this snapshot (currency mismatch or unknown member), so it is not included in this snapshot.`,
             );
+            notes.push(omissions[omissions.length - 1]);
             continue;
         }
         const movements = cashLedger.investmentCashMovements.filter(
@@ -600,7 +611,7 @@ export function buildPortfolioSnapshotInput(data, taxonomy, models) {
             'This snapshot covers only the included items listed above; excluded items are not part of any figure shown.',
         );
     }
-    return { input, excluded, notes };
+    return { input, excluded, notes, omissions };
 }
 
 /**

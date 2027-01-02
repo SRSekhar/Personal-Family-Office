@@ -64,6 +64,10 @@ import {
     type FamilyWealthAnalysisInput,
     type FamilyWealthMetric,
 } from './FamilyWealthAnalysis.js';
+import {
+    buildPortfolioSnapshotWithFamilyWealthInput,
+    type PortfolioSnapshotInput,
+} from './PortfolioSnapshot.js';
 
 export interface FamilyNetWorthProvenance {
     readonly currency: FamilyWealthAnalysis['currency'];
@@ -382,5 +386,136 @@ export function annotateFamilyNetWorth(
             analysis.family.netWorthIncludingEstimates,
             netWorthProvenance(analysis, input, options.recordedAt, true),
         ),
+    });
+}
+
+function requireReason(reason: string, label: string): string {
+    if (typeof reason !== 'string' || reason.trim() === '') {
+        throw new RangeError(`${label} must be a non-empty string.`);
+    }
+    return reason.trim();
+}
+
+/**
+ * Suppress an annotated figure without discarding its provenance:
+ * the value becomes missing with the named reason (never zero), and
+ * the basis note records why a total over the included inputs is
+ * not presented as the household total. Used when part of the
+ * household was excluded from the snapshot input, so presenting the
+ * included-items sum as net worth would silently omit wealth.
+ */
+function suppressFigure(figure: ProvenancedFigure, reason: string): ProvenancedFigure {
+    if (figure.provenance === null) {
+        throw new RangeError('Only a recorded-provenance figure can be suppressed with provenance.');
+    }
+    const basisNote =
+        figure.provenance.basisNote === undefined
+            ? reason
+            : `${figure.provenance.basisNote} ${reason}`;
+    return readProvenancedFigure({
+        value: null,
+        unavailableReason: reason,
+        provenance: validateFigureProvenance({ ...figure.provenance, basisNote }),
+        provenanceStatus: 'recorded',
+    });
+}
+
+/**
+ * Annotate the net-worth totals of a portfolio snapshot input,
+ * built from the same snapshot the figures come from. When the
+ * caller excluded part of the household while assembling the input
+ * (unlinked positions, unclassifiable holdings, omitted cash), it
+ * passes those exclusions as `excludedReasons`: both totals are
+ * then suppressed with the exclusions named, rather than presenting
+ * an included-items sum as household net worth. Excluded items are
+ * named, never vanished, and a suppressed total is never zero.
+ */
+export function annotatePortfolioSnapshotNetWorth(
+    input: PortfolioSnapshotInput,
+    options: {
+        readonly recordedAt: string;
+        readonly excludedReasons?: readonly string[];
+    },
+): FamilyNetWorthProvenance {
+    const { snapshot, familyWealthInput } =
+        buildPortfolioSnapshotWithFamilyWealthInput(input);
+    const annotated = annotateFamilyNetWorth(snapshot.familyWealth, familyWealthInput, {
+        recordedAt: options.recordedAt,
+    });
+    const excluded = (options.excludedReasons ?? []).map((reason, index) =>
+        requireReason(reason, `Excluded reason ${String(index)}`),
+    );
+    if (excluded.length === 0) {
+        return annotated;
+    }
+    const reason =
+        'cannot compute a complete household net worth — part of the household ' +
+        `was excluded from this snapshot: ${excluded.join(' ')}`;
+    return Object.freeze({
+        currency: annotated.currency,
+        asOf: annotated.asOf,
+        netWorthVerified: suppressFigure(annotated.netWorthVerified, reason),
+        netWorthIncludingEstimates: suppressFigure(
+            annotated.netWorthIncludingEstimates,
+            reason,
+        ),
+    });
+}
+
+/**
+ * Both net-worth totals suppressed with a named reason and recorded
+ * provenance, for when no snapshot can be built at all (for example
+ * the saved workspace snapshot that holds ledger holdings and cash
+ * is absent, so a manual-holdings-only sum must not be relabelled
+ * as net worth). Missing stays missing with its reason, never
+ * zero, and the provenance states plainly that no figure was
+ * computed rather than claiming a legacy not-recorded origin.
+ */
+export function suppressedFamilyNetWorthProvenance(options: {
+    readonly currency: FamilyWealthAnalysis['currency'];
+    readonly asOf: string;
+    readonly recordedAt: string;
+    readonly reason: string;
+}): FamilyNetWorthProvenance {
+    const reason = requireReason(options.reason, 'Suppressed net-worth reason');
+    const provenance = validateFigureProvenance({
+        schemaVersion: FIGURE_PROVENANCE_SCHEMA_VERSION,
+        origin: 'derived',
+        source: {
+            id: 'family-wealth-analysis',
+            label: 'Family wealth analysis net worth',
+            locator: FAMILY_WEALTH_ANALYSIS_VERSION,
+        },
+        asOf: options.asOf,
+        recordedAt: options.recordedAt,
+        confidence: UNKNOWN_FIGURE_CONFIDENCE,
+        calculationPath: [
+            {
+                stepId: 'net-worth',
+                label: 'Net worth not computed — inputs unavailable',
+                inputRefIds: ['net-worth-inputs-unavailable'],
+            },
+        ],
+        inputs: [
+            {
+                refId: 'net-worth-inputs-unavailable',
+                role: 'inputs-unavailable',
+                origin: 'derived',
+                sourceLabel: FAMILY_WEALTH_ANALYSIS_VERSION,
+            },
+        ],
+        basisNote: reason,
+    });
+    const figure = readProvenancedFigure({
+        value: null,
+        unavailableReason: reason,
+        provenance,
+        provenanceStatus: 'recorded',
+    });
+    return Object.freeze({
+        currency: options.currency,
+        asOf: options.asOf,
+        netWorthVerified: figure,
+        netWorthIncludingEstimates: figure,
     });
 }

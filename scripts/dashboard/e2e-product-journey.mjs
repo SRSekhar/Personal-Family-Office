@@ -1099,11 +1099,15 @@ try {
     assertNoPageErrors(pageErrors, 'family setup');
 
     tracker.step('2P. figure provenance mount');
-    // 2P. Figure provenance (WP30-05B-2): private workspace, family
-    // record saved in step 2. The family-wealth response carries no
-    // provenance object yet (serve lane), so the mount must show
-    // both totals suppressed with the reason — never ₹0 — with the
-    // not-recorded badge and warning visible outside the drill-down.
+    // 2P. Figure provenance (WP30-05B-2 mount, WP30-08 serve object):
+    // private workspace, family record saved in step 2. The
+    // family-wealth response now carries the additive provenance
+    // object, but at this point the household cannot produce a
+    // complete total (the manual flat's asset class is excluded
+    // from the snapshot and account cash is unavailable), so the
+    // mount must show both totals suppressed with the named reason
+    // — never ₹0 — with the derived badge and unknown confidence
+    // visible outside the drill-down.
     await page.goto(baseUrl + '#figure-provenance', { waitUntil: 'load' });
     const provenancePanel = page.locator('#figure-provenance');
     await provenancePanel.locator('.provenance-card').first()
@@ -1113,9 +1117,11 @@ try {
     const provenanceText = await provenancePanel.innerText();
     assert.match(provenanceText, /Net worth \(verified\)/);
     assert.match(provenanceText, /Net worth \(including estimates\)/);
-    assert.match(provenanceText, /Cannot compute — the server does not supply a provenance object/);
-    assert.match(provenanceText, /Provenance not recorded/);
-    assert.match(provenanceText, /predates provenance recording/);
+    assert.match(provenanceText, /Cannot compute —/);
+    assert.equal(provenanceText.includes('does not supply a provenance object'), false,
+        'the serve provenance object has landed; suppression names the actual cause');
+    assert.match(provenanceText, /Derived \(calculated\)/);
+    assert.match(provenanceText, /Confidence unknown/);
     assert.equal(provenanceText.includes('₹0.00'), false,
         'a suppressed total is never rendered as ₹0');
     assert.equal(await page.locator('.nav-item[href="#figure-provenance"]').getAttribute('aria-current'), 'page',

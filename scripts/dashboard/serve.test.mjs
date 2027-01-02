@@ -328,6 +328,15 @@ describe('local dashboard preview server', () => {
         expect(read.status).toBe(200);
         const readBody = await read.json();
         expect(readBody).toMatchObject({ record, updatedAt: expect.any(String) });
+        // Additive provenance object (WP30-08): existing fields are
+        // unchanged, and with no saved workspace snapshot the totals
+        // are suppressed with a named reason — never ₹0.
+        expect(readBody.provenance.currency).toBe('INR');
+        expect(readBody.provenance.asOf).toBe(record.asOf);
+        expect(readBody.provenance.netWorthVerified.value).toBeNull();
+        expect(readBody.provenance.netWorthVerified.unavailableReason)
+            .toMatch(/no saved workspace snapshot/);
+        expect(readBody.provenance.netWorthIncludingEstimates.value).toBeNull();
 
         // A record that references an unknown member is refused, never
         // repaired, and the stored record is untouched.
