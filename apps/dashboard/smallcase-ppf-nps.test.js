@@ -25,6 +25,7 @@ import {
     renderSmallcasePpfNpsWorkspaceHtml,
     renderWhatIfFormHtml,
     renderWhatIfResultHtml,
+    summarizeTargetWeightInputs,
 } from './smallcase-ppf-nps-workspace.js';
 import { summarizeValidatedBackup, validateBackupPayload } from './backup.js';
 
@@ -546,6 +547,188 @@ describe('N6 create-basket + manual PPF/NPS entry', () => {
         const names = [...html.matchAll(/ name="([^"]+)"/g)].map((m) => m[1]);
         expect(names.length).toBeGreaterThan(0);
         expect(new Set(names).size).toBe(names.length);
+    });
+
+    it('duplicate account for same linked holding refused by name; form disables it', () => {
+        const existing = [
+            {
+                id: 'ppf-existing',
+                schemeLabel: 'ppf',
+                linkedHoldingId: 'holding-ppf',
+                statementAsOf: null,
+                contributions: [],
+            },
+        ];
+        expect(() =>
+            parseCreateAccountRecordForm(
+                { schemeLabel: 'ppf', linkedHoldingId: 'holding-ppf', statementAsOf: '' },
+                recordedHoldings,
+                'ppf-dupe',
+                'contribution-dupe',
+                existing,
+            ),
+        ).toThrow(/already recorded as PPF account record 'ppf-existing'.*duplicate/);
+        const html = renderCreateAccountRecordFormHtml(recordedHoldings, existing);
+        expect(html).toContain('disabled');
+        expect(html).toContain('already recorded as PPF account record ppf-existing');
+        expect(html).toContain('one account record per linked holding');
+        // Workspace render wires accountRecords into the form too.
+        const workspaceHtml = renderSmallcasePpfNpsWorkspaceHtml({
+            accountRecords: existing,
+            recordedHoldings,
+        });
+        expect(workspaceHtml).toContain('already recorded as PPF account record ppf-existing');
+    });
+
+    it('null/missing asset class fails closed — scheme never inferred from link', () => {
+        const classless = [
+            {
+                id: 'holding-classless',
+                description: 'Classless holding',
+                valueMinorUnits: 50000,
+                asOf: '2027-01-01',
+                valuationBasis: 'manual-estimate',
+                valuationSource: 'synthetic',
+            },
+        ];
+        expect(() =>
+            parseCreateAccountRecordForm(
+                { schemeLabel: 'ppf', linkedHoldingId: 'holding-classless', statementAsOf: '' },
+                classless,
+                'ppf-classless',
+                'contribution-classless',
+            ),
+        ).toThrow(/no recorded asset class.*fail closed/);
+        const nullClass = [{ ...classless[0], assetClass: null }];
+        expect(() =>
+            parseCreateAccountRecordForm(
+                { schemeLabel: 'nps', linkedHoldingId: 'holding-classless', statementAsOf: '' },
+                nullClass,
+                'nps-classless',
+                'contribution-classless-2',
+            ),
+        ).toThrow(/no recorded asset class/);
+    });
+
+    it('invalid target text counts invalid, never complete; missing named', () => {
+        expect(summarizeTargetWeightInputs(['10000'])).toEqual({
+            sum: 10000,
+            missing: 0,
+            invalid: 0,
+            status: 'complete',
+        });
+        expect(summarizeTargetWeightInputs(['10000', 'abc'])).toEqual({
+            sum: 10000,
+            missing: 0,
+            invalid: 1,
+            status: 'incomplete-targets',
+        });
+        expect(summarizeTargetWeightInputs(['6000.5', '4000'])).toMatchObject({
+            invalid: 1,
+            status: 'incomplete-targets',
+        });
+        expect(summarizeTargetWeightInputs(['-1', '10001'])).toMatchObject({
+            invalid: 1,
+            status: 'incomplete-targets',
+        });
+        expect(summarizeTargetWeightInputs(['', '10000'])).toEqual({
+            sum: 10000,
+            missing: 1,
+            invalid: 0,
+            status: 'incomplete-targets',
+        });
+        expect(summarizeTargetWeightInputs(['0', '10000']).status).toBe('complete');
+    });
+
+    it('missing as-of/basis errors name the constituent', () => {
+        expect(() =>
+            parseCreateBasketForm(
+                {
+                    basketName: 'Undated manual',
+                    constituents: [
+                        {
+                            sourceKind: 'manual',
+                            label: 'Named Manual',
+                            value: '10',
+                            valueAsOf: '',
+                            valuationBasis: 'manual-estimate',
+                            targetWeightBasisPoints: '10000',
+                        },
+                    ],
+                },
+                recordedHoldings,
+                'basket-named-undated',
+            ),
+        ).toThrow(/constituent 1 "Named Manual" carries a manual value with no as-of/);
+        expect(() =>
+            parseCreateBasketForm(
+                {
+                    basketName: 'Basisless manual',
+                    constituents: [
+                        {
+                            sourceKind: 'manual',
+                            label: 'Named Manual',
+                            value: '10',
+                            valueAsOf: '2027-01-01',
+                            valuationBasis: '',
+                            targetWeightBasisPoints: '10000',
+                        },
+                    ],
+                },
+                recordedHoldings,
+                'basket-named-basisless',
+            ),
+        ).toThrow(/missing constituent 1 "Named Manual" manual valuation basis/);
+        const undatedHolding = [
+            {
+                id: 'holding-undated',
+                description: 'Undated Holding',
+                assetClass: 'equity',
+                valueMinorUnits: 10000,
+                valuationBasis: 'manual-estimate',
+            },
+        ];
+        expect(() =>
+            parseCreateBasketForm(
+                {
+                    basketName: 'Undated recorded',
+                    constituents: [
+                        {
+                            sourceKind: 'recorded-holding',
+                            holdingId: 'holding-undated',
+                            targetWeightBasisPoints: '10000',
+                        },
+                    ],
+                },
+                undatedHolding,
+                'basket-undated-recorded',
+            ),
+        ).toThrow(/constituent 1 "Undated Holding" \(holding 'holding-undated'\).*no as-of/);
+        const basislessHolding = [
+            {
+                id: 'holding-basisless',
+                description: 'Basisless Holding',
+                assetClass: 'equity',
+                valueMinorUnits: 10000,
+                asOf: '2027-01-01',
+            },
+        ];
+        expect(() =>
+            parseCreateBasketForm(
+                {
+                    basketName: 'Basisless recorded',
+                    constituents: [
+                        {
+                            sourceKind: 'recorded-holding',
+                            holdingId: 'holding-basisless',
+                            targetWeightBasisPoints: '10000',
+                        },
+                    ],
+                },
+                basislessHolding,
+                'basket-basisless-recorded',
+            ),
+        ).toThrow(/constituent 1 "Basisless Holding".*no recorded valuation basis/);
     });
 
     it('no statutory fields in create/entry surfaces', () => {

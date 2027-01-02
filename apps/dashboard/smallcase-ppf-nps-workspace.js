@@ -396,6 +396,22 @@ export function parseCreateBasketForm(raw, recordedHoldings = [], basketId) {
                     `cannot compute — ${label} holding '${holdingId}' is not a recorded holding.`,
                 );
             }
+            if (holding.valuePaise !== null && !holding.valueAsOf) {
+                throw new Error(
+                    `cannot compute — ${label} "${holding.label}" (holding '${holding.id}') ` +
+                        'carries a recorded value with no as-of date; an undated value ' +
+                        'cannot support weights or drift.',
+                );
+            }
+            if (
+                holding.valuationBasis !== 'verified' &&
+                holding.valuationBasis !== 'manual-estimate'
+            ) {
+                throw new Error(
+                    `cannot compute — ${label} "${holding.label}" (holding '${holding.id}') ` +
+                        'has no recorded valuation basis; basis is never defaulted or upgraded.',
+                );
+            }
             return {
                 id: `${basketId}-c${index + 1}`,
                 label: holding.label,
@@ -415,7 +431,7 @@ export function parseCreateBasketForm(raw, recordedHoldings = [], basketId) {
             const valuationBasis = rawText(row?.valuationBasis);
             if (valuationBasis === '') {
                 throw new Error(
-                    `cannot compute — missing ${label} manual valuation basis; ` +
+                    `cannot compute — missing ${label} "${manualLabel}" manual valuation basis; ` +
                         'basis is never defaulted.',
                 );
             }
@@ -423,13 +439,13 @@ export function parseCreateBasketForm(raw, recordedHoldings = [], basketId) {
             const valueAsOfText = rawText(row?.valueAsOf);
             if (valueText !== '' && valueAsOfText === '') {
                 throw new Error(
-                    `cannot compute — ${label} carries a manual value with no as-of date; ` +
+                    `cannot compute — ${label} "${manualLabel}" carries a manual value with no as-of date; ` +
                         'an undated value cannot support weights or drift.',
                 );
             }
             if (valueText === '' && valueAsOfText !== '') {
                 throw new Error(
-                    `cannot compute — ${label} carries an as-of date but no manual value; ` +
+                    `cannot compute — ${label} "${manualLabel}" carries an as-of date but no manual value; ` +
                         'leave both blank for not recorded (missing is not zero).',
                 );
             }
@@ -453,13 +469,21 @@ export function parseCreateBasketForm(raw, recordedHoldings = [], basketId) {
     return validateSmallcaseBasket({ id: basketId, name, constituents });
 }
 
-export function renderCreateAccountRecordFormHtml(recordedHoldings = []) {
+export function renderCreateAccountRecordFormHtml(recordedHoldings = [], accountRecords = []) {
     const holdings = normalizeRecordedHoldings(recordedHoldings);
+    const recordedByHoldingId = new Map(
+        (Array.isArray(accountRecords) ? accountRecords : []).map((record) => [
+            record.linkedHoldingId,
+            record,
+        ]),
+    );
     const holdingOptions = holdings
-        .map(
-            (holding) =>
-                `<option value="${escapeHtml(holding.id)}">${escapeHtml(holdingOptionLabel(holding))}</option>`,
-        )
+        .map((holding) => {
+            const existing = recordedByHoldingId.get(holding.id);
+            return existing
+                ? `<option value="${escapeHtml(holding.id)}" disabled>${escapeHtml(holdingOptionLabel(holding))} — already recorded as ${escapeHtml(String(existing.schemeLabel).toUpperCase())} account record ${escapeHtml(existing.id)}</option>`
+                : `<option value="${escapeHtml(holding.id)}">${escapeHtml(holdingOptionLabel(holding))}</option>`;
+        })
         .join('');
     return `<form data-create-account-record>
         <h3>Record PPF / NPS account (manual)</h3>
@@ -478,6 +502,7 @@ export function renderCreateAccountRecordFormHtml(recordedHoldings = []) {
             <select name="linkedHoldingId" required>
                 <option value="" selected>Choose…</option>${holdingOptions}
             </select></label>
+        ${recordedByHoldingId.size > 0 ? '<p>Holdings already linked to a PPF/NPS account record are disabled above: one account record per linked holding, so its balance is never shown twice. Add contributions to the existing record instead.</p>' : ''}
         <label>Statement as of (YYYY-MM-DD, blank = as-of not recorded)
             <input name="statementAsOf" type="text" value=""></label>
         <label>First contribution date (YYYY-MM-DD, optional)
@@ -508,7 +533,13 @@ function parseOptionalContribution(date, amount, sourceNote, contributionId, lab
     };
 }
 
-export function parseCreateAccountRecordForm(raw, recordedHoldings = [], recordId, contributionId) {
+export function parseCreateAccountRecordForm(
+    raw,
+    recordedHoldings = [],
+    recordId,
+    contributionId,
+    existingAccountRecords = [],
+) {
     const schemeLabel = rawText(raw?.schemeLabel);
     if (schemeLabel === '') {
         throw new Error('cannot compute — missing scheme; it is never inferred.');
@@ -523,10 +554,26 @@ export function parseCreateAccountRecordForm(raw, recordedHoldings = [], recordI
     if (!holding) {
         throw new Error(`cannot compute — holding '${linkedHoldingId}' is not a recorded holding.`);
     }
-    if (holding.assetClass !== null && holding.assetClass !== schemeLabel) {
+    if (holding.assetClass !== schemeLabel) {
         throw new Error(
-            `cannot compute — linked holding asset class '${holding.assetClass}' does not ` +
-                `match scheme '${schemeLabel}'; no balance is shown for a mismatched link.`,
+            `cannot compute — linked holding "${holding.label}" (holding '${holding.id}') ` +
+                (holding.assetClass === null
+                    ? 'has no recorded asset class, so it cannot be shown to match '
+                    : `asset class '${holding.assetClass}' does not match `) +
+                `scheme '${schemeLabel}'; no balance is shown for an unproven link ` +
+                '(fail closed — class is never inferred).',
+        );
+    }
+    const existing = (Array.isArray(existingAccountRecords) ? existingAccountRecords : []).find(
+        (record) => record.linkedHoldingId === linkedHoldingId,
+    );
+    if (existing) {
+        throw new Error(
+            `cannot compute — holding "${holding.label}" (holding '${holding.id}') is already ` +
+                `recorded as ${String(existing.schemeLabel).toUpperCase()} account record ` +
+                `'${existing.id}'; a duplicate account record for the same linked holding ` +
+                'is refused so its balance is never shown twice. Add contributions to the ' +
+                'existing record instead.',
         );
     }
     const contribution = parseOptionalContribution(
@@ -612,7 +659,7 @@ export function renderSmallcasePpfNpsWorkspaceHtml({
         ${baskets.map((basket) => renderBasketHtml(basket)).join('') || '<p>No baskets recorded.</p>'}
         ${renderCreateBasketFormHtml(recordedHoldings)}
         ${accountCards.map(({ record, holding, today }) => renderAccountCardHtml(record, holding, today)).join('')}
-        ${renderCreateAccountRecordFormHtml(recordedHoldings)}
+        ${renderCreateAccountRecordFormHtml(recordedHoldings, accountRecords)}
         ${renderAddContributionFormHtml(accountRecords)}
         ${renderWhatIfFormHtml()}
         <h3>Saved what-if runs</h3>
@@ -620,20 +667,36 @@ export function renderSmallcasePpfNpsWorkspaceHtml({
     </div>`;
 }
 
+export function summarizeTargetWeightInputs(values) {
+    let sum = 0;
+    let missing = 0;
+    let invalid = 0;
+    for (const value of values) {
+        const text = typeof value === 'string' ? value.trim() : '';
+        if (text === '') missing += 1;
+        else if (/^\d+$/.test(text)) sum += Number(text);
+        else invalid += 1;
+    }
+    const status =
+        missing === 0 && invalid === 0 && sum === 10000 ? 'complete' : 'incomplete-targets';
+    return { sum, missing, invalid, status };
+}
+
 function updateTargetSum(form) {
     const summary = form.querySelector('[data-target-sum]');
     if (!summary) return;
-    let sum = 0;
-    let missing = 0;
-    for (const input of form.querySelectorAll('[data-field="targetWeightBasisPoints"]')) {
-        const text = input.value.trim();
-        if (text === '') missing += 1;
-        else if (/^\d+$/.test(text)) sum += Number(text);
-    }
-    const status = missing === 0 && sum === 10000 ? 'complete' : 'incomplete-targets';
+    const { sum, missing, invalid, status } = summarizeTargetWeightInputs(
+        [...form.querySelectorAll('[data-field="targetWeightBasisPoints"]')].map(
+            (input) => input.value,
+        ),
+    );
     summary.textContent =
         `Entered targets sum to ${sum} bp` +
         (missing > 0 ? ` with ${missing} blank target(s) missing (not zero)` : '') +
+        (invalid > 0
+            ? ` with ${invalid} invalid target(s) (whole basis points only; invalid text ` +
+              'is never ignored or counted toward completeness)'
+            : '') +
         `; status: ${status} (10000 bp is complete).` +
         (status === 'complete'
             ? ''
@@ -737,6 +800,7 @@ function wireCreateAccountRecordForm(root, options) {
                 options.recordedHoldings ?? [],
                 options.makeAccountRecordId ? options.makeAccountRecordId() : `account-${stamp}`,
                 `contribution-${stamp}`,
+                options.accountRecords ?? [],
             );
             if (typeof options.onSaveAccountRecord !== 'function') {
                 throw new Error(

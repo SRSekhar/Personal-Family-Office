@@ -5559,93 +5559,114 @@ function renderSmallcasePpfNps() {
         }
     }
     const holdings = readFamilyRegistryCollections().familyManualHoldings;
-    const accountCards = [];
-    const unmatched = [];
-    for (const record of records.accountRecords) {
-        const holding = holdings.find((item) => item.id === record.linkedHoldingId
-            && item.assetClass === record.schemeLabel);
-        if (holding) {
-            accountCards.push({
-                record,
-                holding: {
-                    id: holding.id,
-                    assetClass: holding.assetClass,
-                    valueMinorUnits: holding.valueMinorUnits,
-                    valuationBasis: holding.valuationBasis,
-                    valuationSource: holding.valuationSource,
-                },
-                today: new Date().toISOString().slice(0, 10),
-            });
-        } else {
-            unmatched.push(record);
-        }
-    }
     // N6: create-basket / manual PPF/NPS entry persists through
     // the same optional collection (validated whole, guarded
     // write) as saved what-if runs, so baskets, account records,
     // and contributions join backup/restore with no new collection
     // and no serve route. Errors propagate to the form output.
-    const persistSmallcaseRecords = (next, message) => {
+    // After a basket/account/contribution save the workspace is
+    // remounted from the persisted records, so the new record is
+    // visible at once (and the entry forms reset blank/unchosen)
+    // instead of only appearing after a reload.
+    const persistSmallcaseRecords = (next, message, remount = false) => {
         const validated = validateSmallcasePpfNpsRecords(next);
         writeCollectionGuarded(localStorage, SMALLCASE_PPF_NPS_STORAGE_NAMESPACE,
             JSON.stringify(validated), 'Smallcase PPF/NPS records');
         records = validated;
-        if (status) status.textContent = message;
+        if (remount) mountSmallcaseWorkspace(message);
+        else if (status) status.textContent = message;
     };
-    mountSmallcasePpfNpsWorkspace(host, {
-        baskets: records.baskets,
-        accountCards,
-        accountRecords: records.accountRecords,
-        recordedHoldings: holdings,
-        savedWhatIfRuns: records.savedWhatIfRuns,
-        onSaveBasket: (basket) => persistSmallcaseRecords(
-            { ...records, baskets: [...records.baskets, basket] },
-            'Basket saved — grouping only, adds nothing to wealth totals'),
-        onSaveAccountRecord: (record) => persistSmallcaseRecords(
-            { ...records, accountRecords: [...records.accountRecords, record] },
-            'PPF/NPS account record saved — manual only, no statutory rules'),
-        onSaveContribution: (recordId, contribution) => {
-            if (!records.accountRecords.some((record) => record.id === recordId)) {
-                throw new Error('Account record ' + recordId + ' is not recorded.');
+    const mountSmallcaseWorkspace = (message) => {
+        const accountCards = [];
+        const unmatched = [];
+        for (const record of records.accountRecords) {
+            const holding = holdings.find((item) => item.id === record.linkedHoldingId
+                && item.assetClass === record.schemeLabel);
+            if (holding) {
+                accountCards.push({
+                    record,
+                    holding: {
+                        id: holding.id,
+                        assetClass: holding.assetClass,
+                        valueMinorUnits: holding.valueMinorUnits,
+                        valuationBasis: holding.valuationBasis,
+                        valuationSource: holding.valuationSource,
+                    },
+                    today: new Date().toISOString().slice(0, 10),
+                });
+            } else {
+                unmatched.push(record);
             }
-            persistSmallcaseRecords({
-                ...records,
-                accountRecords: records.accountRecords.map((record) => record.id === recordId
-                    ? { ...record, contributions: [...record.contributions, contribution] }
-                    : record),
-            }, 'Contribution recorded — recorded balance unchanged');
-        },
-        // 07C: a completed what-if run is saved into the optional
-        // collection (validated whole, guarded write) so it joins
-        // backup/restore; the assumption set + owner-assumption
-        // label travel with the saved run.
-        onSaveRun: (run) => {
-            try {
-                persistSmallcaseRecords(
-                    { ...records, savedWhatIfRuns: [...records.savedWhatIfRuns, run] },
-                    'What-if run saved with its owner assumptions');
-            } catch (error) {
-                if (status) {
-                    status.textContent = 'What-if run could not be saved: '
-                        + (error instanceof Error ? error.message : String(error));
+        }
+        mountSmallcasePpfNpsWorkspace(host, {
+            baskets: records.baskets,
+            accountCards,
+            accountRecords: records.accountRecords,
+            recordedHoldings: holdings,
+            savedWhatIfRuns: records.savedWhatIfRuns,
+            onSaveBasket: (basket) => persistSmallcaseRecords(
+                { ...records, baskets: [...records.baskets, basket] },
+                'Basket saved — grouping only, adds nothing to wealth totals', true),
+            onSaveAccountRecord: (record) => {
+                const existing = records.accountRecords.find(
+                    (item) => item.linkedHoldingId === record.linkedHoldingId);
+                if (existing) {
+                    throw new Error('Holding ' + record.linkedHoldingId
+                        + ' is already recorded as ' + existing.schemeLabel.toUpperCase()
+                        + ' account record ' + existing.id
+                        + '; a duplicate account record for the same linked holding is refused'
+                        + ' so its balance is never shown twice.');
                 }
-            }
-        },
-    });
-    for (const record of unmatched) {
-        const note = document.createElement('p');
-        note.className = 'form-note';
-        note.textContent = 'Cannot compute — ' + record.schemeLabel.toUpperCase()
-            + ' account record ' + record.id + ' links to holding ' + record.linkedHoldingId
-            + ', which is not recorded as a ' + record.schemeLabel
-            + ' manual holding, so no balance is shown for it. Missing is not ₹0.';
-        host.append(note);
-    }
+                persistSmallcaseRecords(
+                    { ...records, accountRecords: [...records.accountRecords, record] },
+                    'PPF/NPS account record saved — manual only, no statutory rules', true);
+            },
+            onSaveContribution: (recordId, contribution) => {
+                if (!records.accountRecords.some((record) => record.id === recordId)) {
+                    throw new Error('Account record ' + recordId + ' is not recorded.');
+                }
+                persistSmallcaseRecords({
+                    ...records,
+                    accountRecords: records.accountRecords.map((record) => record.id === recordId
+                        ? { ...record, contributions: [...record.contributions, contribution] }
+                        : record),
+                }, 'Contribution recorded — recorded balance unchanged', true);
+            },
+            // 07C: a completed what-if run is saved into the optional
+            // collection (validated whole, guarded write) so it joins
+            // backup/restore; the assumption set + owner-assumption
+            // label travel with the saved run. No remount here: the
+            // result stays on screen beside its assumptions.
+            onSaveRun: (run) => {
+                try {
+                    persistSmallcaseRecords(
+                        { ...records, savedWhatIfRuns: [...records.savedWhatIfRuns, run] },
+                        'What-if run saved with its owner assumptions');
+                } catch (error) {
+                    if (status) {
+                        status.textContent = 'What-if run could not be saved: '
+                            + (error instanceof Error ? error.message : String(error));
+                    }
+                }
+            },
+        });
+        for (const record of unmatched) {
+            const note = document.createElement('p');
+            note.className = 'form-note';
+            note.textContent = 'Cannot compute — ' + record.schemeLabel.toUpperCase()
+                + ' account record ' + record.id + ' links to holding ' + record.linkedHoldingId
+                + ', which is not recorded as a ' + record.schemeLabel
+                + ' manual holding, so no balance is shown for it. Missing is not ₹0.';
+            host.append(note);
+        }
+        if (status) {
+            status.textContent = message ?? (records.baskets.length + ' basket(s), '
+                + records.accountRecords.length
+                + ' PPF/NPS record(s) — manual only, no statutory rules');
+        }
+    };
+    mountSmallcaseWorkspace();
     smallcaseMounted = true;
-    if (status) {
-        status.textContent = records.baskets.length + ' basket(s), '
-            + records.accountRecords.length + ' PPF/NPS record(s) — manual only, no statutory rules';
-    }
 }
 window.addEventListener('hashchange', renderSmallcasePpfNps);
 window.addEventListener('pfo:workspace-updated', () => {

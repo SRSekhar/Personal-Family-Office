@@ -1361,12 +1361,27 @@ tracker.step('2K. smallcase ppf nps mount');
     await createBasket.locator('[data-field="value"]').fill('300');
     await createBasket.locator('[data-field="valueAsOf"]').fill('2027-01-01');
     await createBasket.locator('[data-field="valuationBasis"]').selectOption('manual-estimate');
+    // Invalid target text counts as invalid, never complete, even
+    // beside a 10000 bp entry.
+    await createBasket.locator('[data-field="targetWeightBasisPoints"]').fill('10000x');
+    assert.match(await createBasket.locator('[data-target-sum]').innerText(),
+        /invalid target.*status: incomplete-targets/s);
     await createBasket.locator('[data-field="targetWeightBasisPoints"]').fill('6000');
     assert.match(await createBasket.locator('[data-target-sum]').innerText(),
         /6000 bp.*incomplete-targets/s);
     await createBasket.getByRole('button', { name: 'Create basket' }).click();
-    await createBasket.getByText(/Basket saved with target status incomplete-targets/)
+    // After save the workspace remounts from persisted records: the
+    // created basket and its constituent are visible at once (no
+    // reload), the empty-state text is gone, and the create form
+    // has reset blank.
+    await smallcasePanel.getByRole('heading', { name: 'Journey basket' })
         .waitFor({ timeout: 10000 });
+    const afterCreateText = await smallcasePanel.innerText();
+    assert.match(afterCreateText, /Journey manual/);
+    assert.match(afterCreateText, /Target status: incomplete-targets \(targets sum to 6000 bp\)/);
+    assert.doesNotMatch(afterCreateText, /No baskets recorded\./);
+    assert.equal(await smallcasePanel.locator('[data-create-basket] input[name="basketName"]')
+        .inputValue(), '', 'create form resets blank after remount');
     const createdBaskets = await page.evaluate(() => JSON.parse(
         globalThis.localStorage.getItem('pfo-os.smallcase-ppf-nps.v1')).baskets);
     assert.equal(createdBaskets.length, 1, 'created basket persisted');
