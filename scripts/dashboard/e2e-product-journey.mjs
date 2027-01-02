@@ -18,7 +18,10 @@
  *      returns focus to the toggle, Escape with focus elsewhere
  *      neither closes it nor steals focus, selecting a destination
  *      navigates (hash, aria-current and breadcrumb synced), closes
- *      the disclosure and returns focus to the toggle, breakpoint
+ *      the disclosure and returns focus to the toggle, the seven
+ *      IA destinations (WP30-05B-1) are all reachable when open, a
+ *      deep link to a non-default route lands with the correct
+ *      aria-current and destination breadcrumb, breakpoint
  *      crossings never strand focus on a hidden control, and
  *      neither the open list nor the document overflows
  *      horizontally. No modal dialog is opened in this step, so no
@@ -829,8 +832,32 @@ try {
             // aria-current and breadcrumb all sync (not hash alone),
             // focus returns to the toggle because the selected link
             // becomes hidden, and the destination section renders.
+            // WP30-05B-1 IA regroup: all seven destinations are
+            // reachable in the disclosed nav — each group heading
+            // renders and each destination's default route link is
+            // present exactly once and visible when open.
             await toggle.click();
             await waitExpanded(true);
+            assert.deepEqual(
+                await nav.locator('.nav-group').allInnerTexts(),
+                ['Home', 'Wealth', 'Planning', 'Research',
+                    'Records & reconciliation', 'Protection & reports',
+                    'Family & settings'],
+                width + 'px: seven IA destination headings in order');
+            for (const defaultRoute of ['#overview',
+                '#investment-portfolio-overview', '#fire-planner',
+                '#research', '#records', '#monthly-report',
+                '#family-setup']) {
+                const defaultLink = nav.locator(
+                    'a.nav-item[href="' + defaultRoute + '"]');
+                assert.equal(await defaultLink.count(), 1,
+                    width + 'px: destination default ' + defaultRoute
+                    + ' is unique in the nav');
+                assert.equal(await defaultLink.isVisible(), true,
+                    width + 'px: destination default ' + defaultRoute
+                    + ' is reachable when open');
+            }
+            await assertNoHorizontalOverflow('while open at the IA groups');
             await recordsLink.click();
             // Split waits, same assertions: a single conjunction
             // timeout (the first CI run of this step) does not say
@@ -840,6 +867,8 @@ try {
             await mobile.waitForFunction(() => globalThis.location.hash === '#records'
                 && globalThis.document.querySelector('.nav-item[href="#records"]')
                     ?.getAttribute('aria-current') === 'page'
+                && globalThis.document.querySelector('#page-breadcrumb-destination')
+                    ?.textContent === 'Records & reconciliation'
                 && globalThis.document.querySelector('#page-breadcrumb')
                     ?.textContent === 'Financial records'
                 && globalThis.document.querySelector('#mobile-nav-toggle')
@@ -852,6 +881,24 @@ try {
             assert.equal(await mobile.locator('#records').isVisible(), true,
                 width + 'px: destination section renders after navigation');
             await assertNoHorizontalOverflow('after navigation');
+
+            // Deep link to a non-default route (WP30-05B-1): hash
+            // unchanged by the regroup, aria-current and the
+            // destination breadcrumb land on Wealth / Tax lots &
+            // gains, and the disclosure stays closed.
+            await mobile.goto(baseUrl + '#tax-lots', { waitUntil: 'load' });
+            await mobile.waitForFunction(() => globalThis.location.hash === '#tax-lots'
+                && globalThis.document.querySelector('.nav-item[href="#tax-lots"]')
+                    ?.getAttribute('aria-current') === 'page'
+                && globalThis.document.querySelector('#page-breadcrumb-destination')
+                    ?.textContent === 'Wealth'
+                && globalThis.document.querySelector('#page-breadcrumb')
+                    ?.textContent === 'Tax lots & gains'
+                && globalThis.document.querySelector('#mobile-nav-toggle')
+                    ?.getAttribute('aria-expanded') === 'false');
+            assert.equal(await nav.isHidden(), true,
+                width + 'px: deep link lands with the disclosure closed');
+            await assertNoHorizontalOverflow('after deep-link navigation');
 
             // Breakpoint crossings never strand focus on a hidden
             // control. Open, focus a link, cross to desktop: the
@@ -874,10 +921,11 @@ try {
             assert.equal(await nav.isHidden(), true,
                 width + 'px: nav is closed again below the breakpoint');
             // Cross to desktop with the toggle focused: focus lands
-            // on the current destination in the visible nav.
+            // on the current destination in the visible nav (the
+            // deep-linked #tax-lots, which carries aria-current).
             await mobile.setViewportSize({ width: 1280, height: 900 });
             await mobile.waitForFunction(() => globalThis.document.activeElement
-                ?.getAttribute('href') === '#records');
+                ?.getAttribute('href') === '#tax-lots');
             assert.equal(await toggle.isHidden(), true);
             assertNoPageErrors(mobileErrors, 'mobile navigation disclosure ' + width + 'px');
         } finally {

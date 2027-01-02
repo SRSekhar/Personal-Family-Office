@@ -42,6 +42,7 @@ import { renderFinancialReportHtml } from './financial-report.js';
 import { calculateFinancialTotals } from './financial-totals.js';
 import { captureHistoricalSnapshot, removeHistoricalSnapshot, summarizeHistoricalSnapshots, validateHistoricalSnapshots } from './historical-snapshots.js';
 import { renderHistoricalSnapshotsReportHtml } from './historical-snapshots-report.js';
+import { destinationForRoute, iaRouteLabel } from './information-architecture.js';
 import { filterFinancialRecords } from './record-filter.js';
 import { sortFinancialRecords } from './record-sort.js';
 import { CrossTabDivergenceError, RESTORE_IN_PROGRESS_STORAGE_KEY, assertCollectionUnchanged, assertRecordFormUnchanged, captureRecordFormBaseline, clearRestoreMarker, findStoredCollectionRecord, noteCollectionBaseline, persistJson, readJsonArray, readRestoreMarker, restoreStorageSnapshot, writeCollectionGuarded, writeRestoreMarker } from './storage.js';
@@ -5232,11 +5233,20 @@ $('#import-csv-button').addEventListener('click', async () => {
     $('#import-csv-file').click();
 });
 $('#import-csv-file').addEventListener('change', (event) => importCsvData(event.target.files?.[0]));
+// WP30-05B-1 IA regroup: the sidebar groups the same 60 hash routes
+// under the seven IA destinations (information-architecture.js, the
+// #684 registry). Active state, the destination group highlight and
+// the breadcrumb (destination / route label) all resolve through
+// that registry, so a route's IA home has one source of truth.
+// Unknown hashes keep the pre-regroup behaviour exactly: no new
+// fallback page, the overview item stays the active one.
 function syncActiveNavigation() {
     const navItems = [...document.querySelectorAll('.nav-item')];
     const currentHash = window.location.hash || '#overview';
     const activeItem = navItems.find((item) => item.getAttribute('href') === currentHash)
         || navItems.find((item) => item.getAttribute('href') === '#overview');
+    const activeRoute = activeItem?.getAttribute('href') ?? '#overview';
+    const destination = destinationForRoute(activeRoute);
 
     navItems.forEach((item) => {
         const isActive = item === activeItem;
@@ -5244,9 +5254,20 @@ function syncActiveNavigation() {
         if (isActive) item.setAttribute('aria-current', 'page');
         else item.removeAttribute('aria-current');
     });
+    document.querySelectorAll('[data-ia-destination]').forEach((group) => {
+        group.classList.toggle(
+            'nav-destination-active',
+            destination !== null && group.dataset.iaDestination === destination.id,
+        );
+    });
 
     if (activeItem) {
-        $('#page-breadcrumb').textContent = activeItem.textContent.trim().replace(/^[◫▤▥▦◷◎₹%↘↗∿↻△⌂]\s*/, '');
+        $('#page-breadcrumb').textContent = iaRouteLabel(activeRoute)
+            ?? activeItem.textContent.trim().replace(/^[◫▤▥▦◷◎₹%↘↗∿↻△⌂]\s*/, '');
+        const breadcrumbDestination = $('#page-breadcrumb-destination');
+        if (breadcrumbDestination && destination) {
+            breadcrumbDestination.textContent = destination.label;
+        }
     }
 }
 

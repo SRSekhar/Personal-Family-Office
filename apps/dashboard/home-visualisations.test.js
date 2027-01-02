@@ -128,9 +128,12 @@ describe('home visualisation wiring (Mission R Day 9 slice A)', () => {
         expect(css).toContain('.panel-tag{color:#5c6d61;border-radius:6px;min-width:0;overflow-wrap:anywhere}');
         expect(css).toContain('.panel-header{flex-wrap:wrap}');
         // Every pre-existing nav destination is preserved.
+        // WP30-05B-1 IA regroup: 61 items / 60 unique routes
+        // became 60 / 60 when the duplicate #import-management
+        // item was dropped; no route hash changed.
         const navHrefs = [...html.matchAll(/class="nav-item[^"]*" href="([^"]+)"/g)]
             .map((match) => match[1]);
-        expect(navHrefs).toHaveLength(61);
-        expect(new Set(navHrefs).size).toBeGreaterThanOrEqual(60);
+        expect(navHrefs).toHaveLength(60);
+        expect(new Set(navHrefs).size).toBe(60);
     });
 });

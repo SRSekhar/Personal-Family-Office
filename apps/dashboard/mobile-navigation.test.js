@@ -22,6 +22,46 @@ describe('mobile navigation disclosure (A01-C10-01)', () => {
         expect(nav[1]).toContain('href="#settings"');
     });
 
+    // WP30-05B-1 IA regroup pins (source-string pins, labelled as
+    // such; journey step 1M is the behavioural proof): the nav is
+    // grouped under the seven IA destinations, headings are not
+    // focusable (first Tab from the toggle still lands on
+    // #overview), and the breadcrumb carries the destination.
+    it('groups the nav under seven IA destinations with a destination breadcrumb', async () => {
+        const html = await readFile(new URL('./index.html', import.meta.url), 'utf8');
+        const destinations = [...html.matchAll(/data-ia-destination="([^"]+)"/g)].map(
+            (match) => match[1],
+        );
+        expect(destinations).toEqual([
+            'home',
+            'wealth',
+            'planning',
+            'research',
+            'records',
+            'protection-reports',
+            'family-settings',
+        ]);
+        expect(html).toContain('id="page-breadcrumb-destination"');
+        expect(html).toContain('<span>Menu</span>');
+        const nav = html.match(/<nav id="primary-navigation"[^>]*>([\s\S]*?)<\/nav>/);
+        const firstLink = nav[1].match(/<a class="nav-item[^"]*" href="#([^"]+)"/);
+        expect(firstLink[1]).toBe('overview');
+        const app = await readFile(new URL('./app.js', import.meta.url), 'utf8');
+        expect(app).toContain("from './information-architecture.js'");
+        expect(app).toContain('destinationForRoute(activeRoute)');
+        const css = await readFile(new URL('./styles.css', import.meta.url), 'utf8');
+        expect(css).toContain('.nav-destination{display:grid;gap:2px;min-width:0}');
+        expect(css).toContain('.nav-destination .nav-group{color:var(--pfo-color-muted)');
+        // Heading spacing: every .nav-group is the first child of
+        // its .nav-destination wrapper, so a bare
+        // .nav-group:first-child rule would zero the top padding
+        // on all seven headings. Only the first destination's
+        // heading drops it; the rest keep the 13px group spacing.
+        expect(css).toContain('.nav-group{padding:13px 10px 3px');
+        expect(css).toContain('.nav-destination:first-child>.nav-group{padding-top:0}');
+        expect(css).not.toContain('.nav-group:first-child');
+    });
+
     it('shows the toggle and disclosed nav only at <=680px', async () => {
         const css = await readFile(new URL('./styles.css', import.meta.url), 'utf8');
         expect(css).toContain('.mobile-nav-toggle{display:none}');
