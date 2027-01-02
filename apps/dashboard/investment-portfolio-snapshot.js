@@ -98,7 +98,7 @@ const PAISA_TOLERANCE = 1e-6;
  *   instances. `Identifier`, `Money`, `Currency`, `FamilyMember`,
  *   `FamilyInstitution`, `FamilyAccount`, `ManualAssetHolding`,
  *   `InvestmentAccountType` (from `@pfo/models` / `@pfo/core`).
- * @returns {{ input: object, excluded: Array, notes: Array, omissions: Array }}
+ * @returns {{ input: object, excluded: Array, notes: Array, omissions: Array, warnings: Array }}
  */
 export function buildPortfolioSnapshotInput(data, taxonomy, models) {
     if (data === null || typeof data !== 'object') {
@@ -185,6 +185,14 @@ export function buildPortfolioSnapshotInput(data, taxonomy, models) {
     // or a negative balance is not an omission: it enters as null
     // and suppresses the dependent total in the analysis itself.
     const omissions = [];
+    // Structured warnings (WP30-08 serve object): conditions that
+    // make a household total unpresentable as complete even though
+    // nothing was excluded — a possible manual/ledger double-count
+    // (overlap) and cash whose balance is unavailable. A consumer
+    // presenting a household total must surface these (the serve
+    // object suppresses both totals naming them in the reason and
+    // basis note), never drop them with the display notes.
+    const warnings = [];
 
     // Included family accounts: currency must match and the account must
     // belong to a known member and institution (the registry validator
@@ -530,9 +538,10 @@ export function buildPortfolioSnapshotInput(data, taxonomy, models) {
         const hasOpening = movements.some((item) => item.type === 'OpeningBalance');
         if (!hasOpening) {
             mergeSnapshotCash(cash, { accountId: familyAccountId, cashMinorUnits: null });
-            notes.push(
+            warnings.push(
                 `Cash account ${cashAccount.name} has no opening-balance event, so its balance is unavailable rather than estimated.`,
             );
+            notes.push(warnings[warnings.length - 1]);
             continue;
         }
         let balance = movements.reduce((sum, item) => sum + item.amount.amount, 0);
@@ -555,9 +564,10 @@ export function buildPortfolioSnapshotInput(data, taxonomy, models) {
         }
         if (balance < 0) {
             mergeSnapshotCash(cash, { accountId: familyAccountId, cashMinorUnits: null });
-            notes.push(
+            warnings.push(
                 `Cash account ${cashAccount.name} has a negative computed balance (₹${balance.toFixed(2)}), so its balance is unavailable rather than reported.`,
             );
+            notes.push(warnings[warnings.length - 1]);
             continue;
         }
         mergeSnapshotCash(cash, {
@@ -602,16 +612,17 @@ export function buildPortfolioSnapshotInput(data, taxonomy, models) {
             const account = registry.familyAccounts.find((item) => item.id === accountId);
             return account === undefined ? accountId : account.name;
         });
-        notes.push(
+        warnings.push(
             `Family account(s) ${overlapNames.join(', ')} have both linked ledger positions and manual holdings; verify the same economic holding is not recorded in both places, because a manual holding cannot be matched to a ledger position by key.`,
         );
+        notes.push(warnings[warnings.length - 1]);
     }
     if (excluded.length > 0) {
         notes.push(
             'This snapshot covers only the included items listed above; excluded items are not part of any figure shown.',
         );
     }
-    return { input, excluded, notes, omissions };
+    return { input, excluded, notes, omissions, warnings };
 }
 
 /**

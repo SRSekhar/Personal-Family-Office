@@ -34,16 +34,32 @@
  *   recorded in the family-wealth record, so both totals are
  *   suppressed with that named reason. A manual-holdings-only sum
  *   is never relabelled as net worth.
- * - Anything excluded or omitted while assembling the snapshot
- *   (unlinked positions, unclassifiable holdings, omitted cash,
- *   unapplied corporate actions) suppresses both totals with the
- *   exclusions named; an included-items sum is never presented as
- *   a complete household total.
+ * - Anything excluded, omitted or warned about while assembling
+ *   the snapshot (unlinked positions, unclassifiable holdings,
+ *   omitted cash, unavailable cash, a possible manual/ledger
+ *   double-count, unapplied corporate actions, and corporate
+ *   actions whose validation is not `valid` effective at or
+ *   before the as-of) suppresses both totals with the cause named
+ *   in the reason and basis note; an included-items sum is never
+ *   presented as a complete household total, and no adapter note
+ *   is silently dropped.
  * - A suppressed analysis total (unvalued holding, unavailable
  *   cash) stays missing with the analysis reason verbatim.
+ * - Anchors are never invented: a record with no recorded
+ *   currency, no canonical as-of, or no recorded timestamp at or
+ *   after the as-of fails closed to `not-recorded` figures with
+ *   the missing anchor `null` — never a default currency and
+ *   never an epoch as-of.
+ * - Collections are never silently defaulted: a missing or
+ *   non-array collection in the saved records fails closed to
+ *   suppressed totals naming the collection, rather than being
+ *   treated as an empty household.
  * - Any failure building the object fails closed to suppressed
- *   totals with the failure named — never a partial or guessed
- *   figure, and never an error that hides the saved record itself.
+ *   totals with a named, generic reason — raw error text from
+ *   stored records is never echoed into the response — and never
+ *   an error that hides the saved record itself. A workspace or
+ *   account-links read failure likewise suppresses with its named
+ *   cause.
  * - Read-only: this module persists nothing, reads no clock (the
  *   record's as-of/recorded timestamps are used, so the same
  *   stored state yields the same object), and transmits nothing.
@@ -65,26 +81,88 @@ function canonicalTimestamp(value) {
 }
 
 /**
+ * An assembly failure whose reason is safe to name in the response
+ * (it carries only schema labels this module wrote, never raw
+ * stored-record content or a raw error message).
+ */
+class SafeSuppressionError extends Error {
+    constructor(reason) {
+        super(reason);
+        this.safeReason = reason;
+    }
+}
+
+function requireArray(value, label) {
+    if (!Array.isArray(value)) {
+        throw new SafeSuppressionError(
+            `cannot compute — the ${label} collection is missing or is not an `
+            + 'array in the saved records, so it is not treated as empty and '
+            + 'no net-worth total is shown rather than guessed. Missing is not ₹0.',
+        );
+    }
+    return value;
+}
+
+/**
  * Build the additive provenance object for a stored family-wealth
  * record. `stored` is `{ record, updatedAt }` as the database
- * returns it; `workspacePayload` is the saved schema-v16 payload or
- * null; `accountLinks` is the server account-link record's links.
- * Always resolves to a provenance payload: present totals with
- * provenance, or suppressed totals with a named reason.
+ * returns it; `workspacePayload` is the saved schema-v16 payload,
+ * null when none is saved, or an `Error` when reading it failed;
+ * `accountLinks` is the server account-link record's links, or an
+ * `Error` when reading them failed. Always resolves to a
+ * provenance payload: present totals with provenance, suppressed
+ * totals with a named reason, or `not-recorded` figures when a
+ * currency/as-of/recorded anchor is itself not recorded (the
+ * missing anchor is `null`, never invented).
  */
 export async function buildFamilyWealthProvenance({ stored, workspacePayload, accountLinks }) {
-    const record = stored?.record ?? {};
+    const record = stored?.record !== null && typeof stored?.record === 'object'
+        ? stored.record
+        : {};
+    // Anchors exactly as recorded; a missing anchor stays null.
     const currency = typeof record.currency === 'string' && record.currency.trim() !== ''
-        ? record.currency
-        : 'INR';
+        ? record.currency.trim()
+        : null;
     const asOf = canonicalTimestamp(record.asOf);
     // Provenance is recorded when the record was recorded/saved,
-    // never at a wall-clock "generated at" masquerading as as-of.
+    // never at a wall-clock "generated at" masquerading as as-of,
+    // and never back-dated to the as-of when no recorded timestamp
+    // at or after it exists.
     const recordedCandidates = [record.recordedAt, stored?.updatedAt]
         .map(canonicalTimestamp)
         .filter((value) => value !== null && (asOf === null || value >= asOf))
         .sort();
-    const recordedAt = recordedCandidates[recordedCandidates.length - 1] ?? asOf;
+    const recordedAt = recordedCandidates[recordedCandidates.length - 1] ?? null;
+
+    const notRecorded = (reason) => {
+        const figure = {
+            value: null,
+            unavailableReason: reason,
+            provenance: null,
+            provenanceStatus: 'not-recorded',
+        };
+        return {
+            currency,
+            asOf,
+            netWorthVerified: figure,
+            netWorthIncludingEstimates: figure,
+        };
+    };
+
+    if (currency === null || asOf === null || recordedAt === null) {
+        const missing = [
+            ...(currency === null ? ['currency'] : []),
+            ...(asOf === null ? ['canonical as-of timestamp'] : []),
+            ...(recordedAt === null && asOf !== null
+                ? ['recorded timestamp at or after the as-of']
+                : []),
+        ].join(' and ');
+        return notRecorded(
+            `cannot compute — the saved family-wealth record carries no ${missing} `
+            + 'to attach provenance to, so no net-worth total is shown rather '
+            + 'than guessed and no anchor is invented. Missing is not ₹0.',
+        );
+    }
 
     let analytics;
     try {
@@ -95,42 +173,35 @@ export async function buildFamilyWealthProvenance({ stored, workspacePayload, ac
         // Missing build: totals stay suppressed with the reason,
         // in the legacy not-recorded figure shape the workspace
         // already renders; the saved record is still returned.
-        const figure = {
-            value: null,
-            unavailableReason:
-                'cannot compute — the analytics build is unavailable on this '
-                + 'server, so no provenanced net-worth total can be supplied. '
-                + 'Missing is not ₹0.',
-            provenance: null,
-            provenanceStatus: 'not-recorded',
-        };
-        return {
-            currency,
-            asOf: asOf ?? recordedAt ?? '1970-01-01T00:00:00.000Z',
-            netWorthVerified: figure,
-            netWorthIncludingEstimates: figure,
-        };
+        return notRecorded(
+            'cannot compute — the analytics build is unavailable on this '
+            + 'server, so no provenanced net-worth total can be supplied. '
+            + 'Missing is not ₹0.',
+        );
     }
     const suppressed = (reason) => analytics.suppressedFamilyNetWorthProvenance({
         currency,
-        // A record without a canonical as-of cannot anchor a figure;
-        // the recorded timestamp is the only honest anchor left, and
-        // the reason names the defect. With neither, epoch is used
-        // only so the suppressed payload stays well-formed — the
-        // totals are missing either way, never zero.
-        asOf: asOf ?? recordedAt ?? '1970-01-01T00:00:00.000Z',
-        recordedAt: recordedAt ?? asOf ?? '1970-01-01T00:00:00.000Z',
+        asOf,
+        recordedAt,
         reason,
     });
 
-    if (asOf === null) {
+    if (workspacePayload instanceof Error) {
         return suppressed(
-            'cannot compute — the saved family-wealth record carries no canonical '
-            + 'as-of timestamp to attach provenance to, so no net-worth total is '
-            + 'shown rather than guessed. Missing is not ₹0.',
+            'cannot compute — the saved workspace snapshot could not be read, '
+            + 'so ledger holdings and cash are unavailable and no net-worth '
+            + 'total is shown rather than guessed. Missing is not ₹0.',
         );
     }
-    if (!workspacePayload || typeof workspacePayload !== 'object') {
+    if (accountLinks instanceof Error) {
+        return suppressed(
+            'cannot compute — the saved account links could not be read, so '
+            + 'ledger holdings and cash cannot be joined to family accounts '
+            + 'and no net-worth total is shown rather than guessed. '
+            + 'Missing is not ₹0.',
+        );
+    }
+    if (workspacePayload === null || workspacePayload === undefined) {
         return suppressed(
             'cannot compute — ledger holdings and cash are not recorded in the '
             + 'family-wealth record and no saved workspace snapshot is available '
@@ -140,7 +211,53 @@ export async function buildFamilyWealthProvenance({ stored, workspacePayload, ac
     }
 
     try {
-        if (accountLinks instanceof Error) throw accountLinks;
+        if (typeof workspacePayload !== 'object' || Array.isArray(workspacePayload)) {
+            throw new SafeSuppressionError(
+                'cannot compute — the saved workspace snapshot is not an object, '
+                + 'so ledger holdings and cash are unavailable and no net-worth '
+                + 'total is shown rather than guessed. Missing is not ₹0.',
+            );
+        }
+        // Every collection the assembly reads must be present as an
+        // array; a missing collection is corrupt/incomplete stored
+        // state, never an empty household.
+        const payloadCollections = {};
+        for (const key of [
+            'investmentAccounts',
+            'investmentInstruments',
+            'investmentTransactions',
+            'investmentValuations',
+            'investmentCashAccounts',
+            'investmentCashMovements',
+            'investmentCashTransfers',
+            'investmentCashStatements',
+            'investmentExposureClassifications',
+            'investmentCorporateActions',
+            'accountLinks',
+        ]) {
+            payloadCollections[key] = requireArray(
+                workspacePayload[key],
+                `saved workspace ${key}`,
+            );
+        }
+        const serverAccountLinks = requireArray(accountLinks, 'saved account-links');
+        for (const key of ['members', 'institutions', 'accounts', 'manualHoldings']) {
+            requireArray(record[key], `saved family-wealth record ${key}`);
+        }
+        // Liabilities: the record's own collection when present
+        // (it must then be an array); only a pre-liabilities record
+        // falls back to the workspace mirror, which must then be
+        // present as an array.
+        let mirroredLiabilities = [];
+        if (record.liabilities === undefined) {
+            mirroredLiabilities = requireArray(
+                workspacePayload.familyLiabilities,
+                'saved workspace familyLiabilities',
+            );
+        } else {
+            requireArray(record.liabilities, 'saved family-wealth record liabilities');
+        }
+
         const [models, core, snapshotAdapter, familyRegistry, accountLinking, corporateActionsModule] =
             await Promise.all([
                 import('../../packages/models/dist/index.js'),
@@ -154,44 +271,66 @@ export async function buildFamilyWealthProvenance({ stored, workspacePayload, ac
         const { familyRegistryCollectionsFromServerRecord } = familyRegistry;
         const { mergeAccountLinkCollections } = accountLinking;
         const {
+            corporateActionApplicationState,
             partitionStoredCorporateActionsForPortfolio,
+            resolveCorporateActionEvents,
             unappliedCorporateActionListWarnings,
         } = corporateActionsModule;
         const registry = familyRegistryCollectionsFromServerRecord(record, {
-            familyLiabilities: Array.isArray(workspacePayload.familyLiabilities)
-                ? workspacePayload.familyLiabilities
-                : [],
+            familyLiabilities: mirroredLiabilities,
         });
         const links = mergeAccountLinkCollections(
-            Array.isArray(workspacePayload.accountLinks) ? workspacePayload.accountLinks : [],
-            Array.isArray(accountLinks) ? accountLinks : [],
+            payloadCollections.accountLinks,
+            serverAccountLinks,
         );
         const asOfDate = new Date(asOf);
         const { actions: corporateActions, unapplied } =
             partitionStoredCorporateActionsForPortfolio(
-                Array.isArray(workspacePayload.investmentCorporateActions)
-                    ? workspacePayload.investmentCorporateActions
-                    : [],
+                payloadCollections.investmentCorporateActions,
                 asOfDate,
             );
-        const { input, excluded, omissions } = buildPortfolioSnapshotInput(
+        // The partition silently drops records whose validation is
+        // not `valid` (pending/ambiguous/invalid). One effective at
+        // or before the as-of may change the household's holdings,
+        // so it is surfaced as an exclusion naming the event,
+        // status and effective date — never omitted while a total
+        // over the remaining items is presented as complete. A
+        // not-valid record effective after the as-of does not
+        // affect this snapshot and does not suppress it.
+        const notValidCorporateActions = [
+            ...resolveCorporateActionEvents(
+                payloadCollections.investmentCorporateActions,
+                { asOf },
+            ).values(),
+        ]
+            .filter((action) => corporateActionApplicationState(action) === 'not-valid'
+                && action.effectiveAt <= asOf)
+            .sort((left, right) => (left.effectiveAt < right.effectiveAt ? -1
+                : left.effectiveAt > right.effectiveAt ? 1
+                    : left.eventId < right.eventId ? -1
+                        : left.eventId > right.eventId ? 1 : 0))
+            .map((action) => `Corporate action ${action.type} event "${action.eventId}" `
+                + `for instrument "${action.instrumentId}", effective `
+                + `${action.effectiveAt.slice(0, 10)}, is not applied because its `
+                + `validation status is ${action.validationStatus}, not valid.`);
+        const { input, excluded, omissions, warnings } = buildPortfolioSnapshotInput(
             {
                 currency,
                 asOf: asOfDate,
                 ledger: {
-                    investmentAccounts: workspacePayload.investmentAccounts ?? [],
-                    investmentInstruments: workspacePayload.investmentInstruments ?? [],
-                    investmentTransactions: workspacePayload.investmentTransactions ?? [],
-                    investmentValuations: workspacePayload.investmentValuations ?? [],
+                    investmentAccounts: payloadCollections.investmentAccounts,
+                    investmentInstruments: payloadCollections.investmentInstruments,
+                    investmentTransactions: payloadCollections.investmentTransactions,
+                    investmentValuations: payloadCollections.investmentValuations,
                 },
                 registry,
                 cashLedger: {
-                    investmentCashAccounts: workspacePayload.investmentCashAccounts ?? [],
-                    investmentCashMovements: workspacePayload.investmentCashMovements ?? [],
-                    investmentCashTransfers: workspacePayload.investmentCashTransfers ?? [],
-                    investmentCashStatements: workspacePayload.investmentCashStatements ?? [],
+                    investmentCashAccounts: payloadCollections.investmentCashAccounts,
+                    investmentCashMovements: payloadCollections.investmentCashMovements,
+                    investmentCashTransfers: payloadCollections.investmentCashTransfers,
+                    investmentCashStatements: payloadCollections.investmentCashStatements,
                 },
-                classifications: workspacePayload.investmentExposureClassifications ?? [],
+                classifications: payloadCollections.investmentExposureClassifications,
                 corporateActions,
                 links,
             },
@@ -214,18 +353,24 @@ export async function buildFamilyWealthProvenance({ stored, workspacePayload, ac
         const excludedReasons = [
             ...excluded.map((item) => `${item.kind} "${item.label}": ${item.reason}`),
             ...omissions,
+            ...warnings,
             ...unappliedCorporateActionListWarnings(unapplied),
+            ...notValidCorporateActions,
         ];
         return analytics.annotatePortfolioSnapshotNetWorth(input, {
             recordedAt,
             excludedReasons,
         });
     } catch (error) {
+        // Genericise: raw error text can carry stored-record
+        // content and is never echoed. Only this module's own
+        // schema-label reasons are named.
         return suppressed(
-            'cannot compute — the saved records could not be assembled into a '
-            + 'provenanced net-worth total ('
-            + (error instanceof Error ? error.message : 'unknown error')
-            + '), so the total is suppressed rather than guessed. Missing is not ₹0.',
+            error instanceof SafeSuppressionError
+                ? error.safeReason
+                : 'cannot compute — the saved records could not be assembled into a '
+                    + 'provenanced net-worth total, so the total is suppressed '
+                    + 'rather than guessed. Missing is not ₹0.',
         );
     }
 }

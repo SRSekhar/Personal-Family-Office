@@ -1974,9 +1974,19 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                         // they never hide the saved record itself.
                         accountLinks = error instanceof Error ? error : new Error('Saved account links are invalid.');
                     }
+                    let workspacePayload;
+                    try {
+                        workspacePayload = database.getWorkspace()?.payload ?? null;
+                    } catch (error) {
+                        // A workspace read failure likewise suppresses
+                        // provenance with its named cause; it never
+                        // turns this read into a 500 hiding the
+                        // saved family-wealth record itself.
+                        workspacePayload = error instanceof Error ? error : new Error('Saved workspace snapshot could not be read.');
+                    }
                     const provenance = await buildFamilyWealthProvenance({
                         stored,
-                        workspacePayload: database.getWorkspace()?.payload ?? null,
+                        workspacePayload,
                         accountLinks,
                     });
                     sendJson(response, 200, { ...stored, provenance });

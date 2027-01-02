@@ -90,6 +90,25 @@ function workspacePayload(overrides = {}) {
     };
 }
 
+function storedCorporateAction(overrides = {}) {
+    return {
+        id: 'evidence-split-1',
+        eventId: 'event-split-1',
+        instrumentId: 'inst-1',
+        type: 'split',
+        effectiveAt: '2026-11-01T00:00:00.000Z',
+        availableAt: '2026-10-15T00:00:00.000Z',
+        recordedAt: '2026-10-16T00:00:00.000Z',
+        sourceKind: 'exchange',
+        sourceEvidenceId: 'synthetic-circular-2026-1015',
+        factor: 2,
+        validationStatus: 'pending',
+        evidenceKind: 'verified',
+        history: [{ action: 'created', at: '2026-10-16T00:00:00.000Z', by: 'test-operator' }],
+        ...overrides,
+    };
+}
+
 describe('family-wealth provenance serve object (WP30-08)', () => {
     // First call lazily imports the built analytics/models dist
     // graph; warm it once so no single test bears that cost.
@@ -207,11 +226,182 @@ describe('family-wealth provenance serve object (WP30-08)', () => {
         const provenance = await buildFamilyWealthProvenance({
             stored: storedRecord(),
             workspacePayload: workspacePayload(),
-            accountLinks: new Error('Saved account links are invalid.'),
+            accountLinks: new Error('Saved account links are invalid: raw-marker-123.'),
+        });
+        expect(provenance.netWorthVerified.value).toBeNull();
+        // Named cause, genericised: raw error text is never echoed.
+        expect(provenance.netWorthVerified.unavailableReason)
+            .toMatch(/saved account links could not be read/);
+        expect(provenance.netWorthVerified.unavailableReason)
+            .not.toMatch(/raw-marker-123/);
+    });
+
+    it('suppresses totals naming a workspace read failure, never hiding the record', async () => {
+        const provenance = await buildFamilyWealthProvenance({
+            stored: storedRecord(),
+            workspacePayload: new Error('workspace unreadable: raw-marker-456'),
+            accountLinks: [],
         });
         expect(provenance.netWorthVerified.value).toBeNull();
         expect(provenance.netWorthVerified.unavailableReason)
-            .toMatch(/Saved account links are invalid/);
+            .toMatch(/saved workspace snapshot could not be read/);
+        expect(provenance.netWorthVerified.unavailableReason)
+            .not.toMatch(/raw-marker-456/);
+        expect(provenance.netWorthIncludingEstimates.value).toBeNull();
+    });
+
+    it('surfaces the manual/ledger overlap warning instead of dropping adapter notes', async () => {
+        const stored = storedRecord();
+        // Manual holding recorded against the same family account
+        // that carries the linked ledger position: the adapter
+        // cannot prove by key it is not the same economic holding.
+        stored.record.manualHoldings = [{
+            ...stored.record.manualHoldings[0],
+            accountId: 'acct-1',
+        }];
+        const provenance = await buildFamilyWealthProvenance({
+            stored,
+            workspacePayload: workspacePayload(),
+            accountLinks: [],
+        });
+        for (const figure of [provenance.netWorthVerified, provenance.netWorthIncludingEstimates]) {
+            expect(figure.value).toBeNull();
+            expect(figure.unavailableReason)
+                .toMatch(/both linked ledger positions and manual holdings/);
+            expect(figure.unavailableReason).toMatch(/Brokerage/);
+            expect(figure.provenance?.basisNote)
+                .toMatch(/both linked ledger positions and manual holdings/);
+        }
+    });
+
+    it('surfaces a not-valid corporate action effective at or before the as-of', async () => {
+        const payload = workspacePayload({
+            investmentCorporateActions: [storedCorporateAction()],
+        });
+        const provenance = await buildFamilyWealthProvenance({
+            stored: storedRecord(),
+            workspacePayload: payload,
+            accountLinks: [],
+        });
+        expect(provenance.netWorthVerified.value).toBeNull();
+        expect(provenance.netWorthVerified.unavailableReason)
+            .toMatch(/event-split-1/);
+        expect(provenance.netWorthVerified.unavailableReason)
+            .toMatch(/validation status is pending, not valid/);
+        expect(provenance.netWorthVerified.provenance?.basisNote)
+            .toMatch(/event-split-1/);
+        expect(provenance.netWorthIncludingEstimates.value).toBeNull();
+    });
+
+    it('does not suppress for a not-valid corporate action effective after the as-of', async () => {
+        const payload = workspacePayload({
+            investmentCorporateActions: [storedCorporateAction({
+                effectiveAt: '2026-12-15T00:00:00.000Z',
+            })],
+        });
+        const provenance = await buildFamilyWealthProvenance({
+            stored: storedRecord(),
+            workspacePayload: payload,
+            accountLinks: [],
+        });
+        expect(provenance.netWorthVerified.value).toBe(7_800_000);
+    });
+
+    it('fails closed not-recorded when currency is not recorded, inventing no INR', async () => {
+        const stored = storedRecord();
+        delete stored.record.currency;
+        const provenance = await buildFamilyWealthProvenance({
+            stored,
+            workspacePayload: workspacePayload(),
+            accountLinks: [],
+        });
+        expect(provenance.currency).toBeNull();
+        expect(provenance.asOf).toBe('2026-11-30T00:00:00.000Z');
+        for (const figure of [provenance.netWorthVerified, provenance.netWorthIncludingEstimates]) {
+            expect(figure.value).toBeNull();
+            expect(figure.provenance).toBeNull();
+            expect(figure.provenanceStatus).toBe('not-recorded');
+            expect(figure.unavailableReason).toMatch(/no currency/);
+            expect(figure.unavailableReason).toMatch(/no anchor is invented/);
+        }
+    });
+
+    it('fails closed not-recorded when as-of is not recorded, inventing no epoch', async () => {
+        const stored = storedRecord();
+        delete stored.record.asOf;
+        const provenance = await buildFamilyWealthProvenance({
+            stored,
+            workspacePayload: workspacePayload(),
+            accountLinks: [],
+        });
+        expect(provenance.currency).toBe('INR');
+        expect(provenance.asOf).toBeNull();
+        expect(JSON.stringify(provenance)).not.toMatch(/1970-01-01/);
+        for (const figure of [provenance.netWorthVerified, provenance.netWorthIncludingEstimates]) {
+            expect(figure.value).toBeNull();
+            expect(figure.provenance).toBeNull();
+            expect(figure.provenanceStatus).toBe('not-recorded');
+            expect(figure.unavailableReason).toMatch(/canonical as-of/);
+        }
+    });
+
+    it('requires saved collections as arrays instead of silently defaulting to empty', async () => {
+        const payload = workspacePayload();
+        delete payload.investmentTransactions;
+        const provenance = await buildFamilyWealthProvenance({
+            stored: storedRecord(),
+            workspacePayload: payload,
+            accountLinks: [],
+        });
+        expect(provenance.netWorthVerified.value).toBeNull();
+        expect(provenance.netWorthVerified.unavailableReason)
+            .toMatch(/investmentTransactions collection is missing/);
+        expect(provenance.netWorthVerified.unavailableReason)
+            .toMatch(/not treated as empty/);
+
+        const nonArray = await buildFamilyWealthProvenance({
+            stored: storedRecord(),
+            workspacePayload: workspacePayload({ investmentCashAccounts: 'none' }),
+            accountLinks: [],
+        });
+        expect(nonArray.netWorthVerified.value).toBeNull();
+        expect(nonArray.netWorthVerified.unavailableReason)
+            .toMatch(/investmentCashAccounts collection is missing or is not an array/);
+    });
+
+    it('genericises raw assembly errors instead of echoing stored-record text', async () => {
+        const payload = workspacePayload();
+        payload.investmentInstruments = [{
+            id: 'inst-1', name: 'raw-marker-789', type: 'NotAType', currency: 'INR',
+        }];
+        const provenance = await buildFamilyWealthProvenance({
+            stored: storedRecord(),
+            workspacePayload: payload,
+            accountLinks: [],
+        });
+        expect(provenance.netWorthVerified.value).toBeNull();
+        expect(provenance.netWorthVerified.unavailableReason)
+            .toMatch(/could not be assembled/);
+        expect(provenance.netWorthVerified.unavailableReason)
+            .not.toMatch(/raw-marker-789/);
+    });
+
+    it('serves an explicit zero total as present, distinguishable from missing', async () => {
+        const stored = storedRecord();
+        // Verified assets ₹82,000 (holdings 22,000 + cash 50,000 +
+        // manual 10,000) less a verified liability of ₹82,000.
+        stored.record.liabilities = [{
+            memberId: 'm1', description: 'Test loan',
+            amountMinorUnits: 8_200_000, basis: 'verified',
+        }];
+        const provenance = await buildFamilyWealthProvenance({
+            stored,
+            workspacePayload: workspacePayload(),
+            accountLinks: [],
+        });
+        expect(provenance.netWorthVerified.value).toBe(0);
+        expect(provenance.netWorthVerified.unavailableReason).toBeNull();
+        expect(provenance.netWorthIncludingEstimates.value).toBe(0);
     });
 
     it('does not mutate the stored record or payload', async () => {

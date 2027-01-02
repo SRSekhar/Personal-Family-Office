@@ -1118,6 +1118,13 @@ try {
     assert.match(provenanceText, /Net worth \(verified\)/);
     assert.match(provenanceText, /Net worth \(including estimates\)/);
     assert.match(provenanceText, /Cannot compute —/);
+    // Pin the actual exclusion cause, not just suppression: the
+    // manual flat's asset class cannot be normalized, so it is
+    // excluded from the snapshot and both totals are suppressed
+    // naming it — an included-items sum is never presented.
+    assert.match(provenanceText, /excluded from this snapshot/);
+    assert.match(provenanceText, /E2E test flat/);
+    assert.match(provenanceText, /cannot be normalized/);
     assert.equal(provenanceText.includes('does not supply a provenance object'), false,
         'the serve provenance object has landed; suppression names the actual cause');
     assert.match(provenanceText, /Derived \(calculated\)/);
