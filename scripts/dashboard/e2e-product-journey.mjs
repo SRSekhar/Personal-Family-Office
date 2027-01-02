@@ -1103,8 +1103,13 @@ try {
     await screeningPanel.getByLabel('Criteria set name').fill('journey-screen');
     await screeningPanel.getByLabel('Criteria set version (yours)').fill('3');
     await screeningPanel.getByLabel('Criterion id').fill('leverage');
-    await screeningPanel.getByLabel('Metric', { exact: true }).selectOption('debt-to-equity');
-    await screeningPanel.getByLabel('Operator').selectOption('at-most');
+    // Selects are located by data-field: a wrapping label's accessible
+    // name for a select includes the chosen option text, so an exact
+    // 'Metric' label match never resolves.
+    await screeningPanel.locator('[data-criterion-row] select[data-field="metric"]')
+        .selectOption('debt-to-equity');
+    await screeningPanel.locator('[data-criterion-row] select[data-field="operator"]')
+        .selectOption('at-most');
     await screeningPanel.getByLabel('Threshold (metric units)').fill('1');
     const fillInstrument = async (card, id, debt, equity) => {
         await card.getByLabel('Instrument id (yours)').fill(id);
