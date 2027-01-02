@@ -25,6 +25,7 @@
   },
   "dependencies": {
     "@pfo/analytics": "workspace:*",
+    "@pfo/calculators": "workspace:*",
     "@pfo/models": "workspace:*"
   },
   "devDependencies": {

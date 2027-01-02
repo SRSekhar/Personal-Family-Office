@@ -109,6 +109,11 @@ const ALLOWLIST = [
         reason: 'html is the output of renderFinancialReportHtml, which escapes every interpolated value.'
     },
     {
+        file: 'coverage-gap-workspace.js',
+        snippet: 'document.write(generatedPackHtml)',
+        reason: 'Phase 3 N5: generatedPackHtml is the server-composed WP30-16 print pack (@pfo/reports createPrintReportPack/renderPrintReportPackHtml), whose allowlist sanitiser strips scripts/handlers/remote assets and escapes cover/section metadata; the protection section HTML fed into it is the workspace renderer, which escapes every interpolated value. Preview uses the same string in a sandboxed iframe.'
+    },
+    {
         file: 'investment-allocation-workspace.js',
         snippet: 'CURRENCIES.map((value)',
         reason: 'Loop variable over the module-level CURRENCIES constant.'
@@ -173,7 +178,7 @@ const ALLOWLIST = [
 // 75 on the K base (fd955b45); 77 after Mission 9 seq-2..8 added the
 // transfer-destination select and one further reviewed sink — every
 // fragment in both is escaped or allowlisted above.
-const EXPECTED_SINK_COUNT = 84; // +3 Mission 10 E portfolio-risk workspace sinks, reviewed; +2 WP30-07 smallcase/PPF/NPS workspace sinks (renderers escape every interpolated value), reviewed; +2 WP30-12-B coverage-gap workspace sinks (renderers escape every interpolated value), reviewed
+const EXPECTED_SINK_COUNT = 85; // +3 Mission 10 E portfolio-risk workspace sinks, reviewed; +2 WP30-07 smallcase/PPF/NPS workspace sinks (renderers escape every interpolated value), reviewed; +2 WP30-12-B coverage-gap workspace sinks (renderers escape every interpolated value), reviewed; +1 Phase 3 N5 coverage-gap print document.write of the server-sanitised print pack, allowlisted above, reviewed
 
 function isQuote(ch) {
     return ch === "'" || ch === '"' || ch === '`';

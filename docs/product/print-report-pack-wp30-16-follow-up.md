@@ -78,3 +78,30 @@ UI exists.
 5. Tests: section selection including an unavailable section, a
    browser journey at 320/375px and in print emulation, and a check
    that no section figure differs from its source report.
+
+## Phase 3 N5 — protection section (generate-on-demand)
+
+D-N5 ruled A: generate-on-demand, nothing persisted. The protection
+coverage-gap section now exists at both layers:
+
+- `packages/reports/src/ProtectionCoveragePrintSection.ts` —
+  `buildProtectionCoveragePrintSection` runs the canonical
+  coverage-gap analyzer on the caller's input (no mirrored
+  arithmetic, no fabricated result object), derives the print data
+  label from provenance (owner-entered needs can never print as
+  verified; demo/fixture never confident; no free-choice label
+  field), and renders formula, every input, counted/excluded
+  policies with reasons, cannot-compute states naming missing
+  inputs, and the professional-validation banner.
+- Dashboard: the coverage-gap workspace print panel
+  (`apps/dashboard/coverage-gap-print.js`) posts the protection
+  section to the existing `POST /api/v1/reports/print-pack` route,
+  previews the literal generated document, and prints it by hand.
+  The response must state `persisted: false`.
+
+Still PARTIAL: other report sections are not wired into the
+dashboard print action yet and appear in the pack as an explicit
+unavailable section with that reason; the full WP30-16 dashboard
+builder (section selection across reports) and its browser journey
+step remain shell-lane follow-ups. Arithmetic only — no
+income-multiple/HLV view, no adequacy verdict.

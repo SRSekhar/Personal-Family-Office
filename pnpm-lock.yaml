@@ -392,6 +392,9 @@ importers:
       '@pfo/analytics':
         specifier: workspace:*
         version: link:../analytics
+      '@pfo/calculators':
+        specifier: workspace:*
+        version: link:../calculators
       '@pfo/models':
         specifier: workspace:*
         version: link:../models
