@@ -5367,6 +5367,11 @@ function renderFigureProvenanceMessage(host, text) {
 async function renderDataInReconciliationDisclosure(generation) {
     const disclosure = $('#data-in-reconciliation-disclosure');
     if (!disclosure) return;
+    // In-flight is incomplete: never leave a previous clean/review
+    // disclosure standing while the runs are re-read.
+    clearDataInReconciliationDisclosure(
+        'Reconciliation review state is being re-read; until it loads the '
+        + 'unresolved count beside these figures is missing, not zero.');
     let runs = null;
     try {
         const response = await fetch('./api/v1/ledger/reconciliation', {
@@ -5416,6 +5421,14 @@ async function renderFigureProvenance() {
             + 'provenance state of your recorded net-worth totals.');
         return;
     }
+    // Every private render (initial load, reload, workspace update)
+    // clears any previous reconciliation disclosure to incomplete
+    // before the first await, so a 404/failure/in-flight render can
+    // never leave a stale clean or counted disclosure beside the
+    // figures. Only a completed runs read replaces it below.
+    clearDataInReconciliationDisclosure(
+        'Reconciliation review state has not been re-read for this render yet; '
+        + 'the unresolved count beside these figures is missing, not zero.');
     setFigureProvenanceStatus('Loading…');
     renderFigureProvenanceMessage(host, 'Loading the saved family record…');
     let response;
