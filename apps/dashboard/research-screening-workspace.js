@@ -37,7 +37,6 @@
  * containment and a visible focus ring.
  */
 
-import { renderDesignTokenCss } from './design-tokens.js';
 
 export const RESEARCH_SCREENING_ENDPOINT = '/api/v1/research/screen-explainability';
 
@@ -549,7 +548,7 @@ export async function runResearchScreen(body, fetchImpl = globalThis.fetch) {
     return payload.screenReports.map((report) => researchScreenReportView(report));
 }
 
-const WORKSPACE_CSS = `
+export const RESEARCH_SCREENING_WORKSPACE_CSS = `
 .research-screening-workspace{box-sizing:border-box;max-width:100%;color:var(--pfo-color-ink);font-family:var(--pfo-font-family);overflow-wrap:anywhere}
 .research-screening-workspace *{box-sizing:border-box}
 .research-screening-workspace .rs-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:12px}
@@ -611,9 +610,11 @@ function metricSelect() {
 export function mountResearchScreeningWorkspace(root, { fetchImpl } = {}) {
     root.classList.add('research-screening-workspace');
     root.replaceChildren();
-    const style = element('style');
-    style.textContent = renderDesignTokenCss('.research-screening-workspace') + WORKSPACE_CSS;
-    root.append(style);
+    // No injected style element: the shell content-security policy
+    // (style-src 'self', no unsafe-inline) blocks dynamically
+    // inserted style blocks, so the scoped rules live in the shell
+    // stylesheet, mirroring RESEARCH_SCREENING_WORKSPACE_CSS and
+    // pinned by test. Recorded mount defect, WP30-05B-3.
 
     root.append(element('h2', null, RESEARCH_SCREENING_COPY.heading));
     root.append(element('p', 'rs-note', RESEARCH_SCREENING_COPY.emptyState));

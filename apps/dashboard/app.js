@@ -44,6 +44,7 @@ import { captureHistoricalSnapshot, removeHistoricalSnapshot, summarizeHistorica
 import { renderHistoricalSnapshotsReportHtml } from './historical-snapshots-report.js';
 import { destinationForRoute, iaRouteLabel } from './information-architecture.js';
 import { mountProvenanceWorkspace } from './provenance-workspace.js';
+import { mountResearchScreeningWorkspace } from './research-screening-workspace.js';
 import { filterFinancialRecords } from './record-filter.js';
 import { sortFinancialRecords } from './record-sort.js';
 import { CrossTabDivergenceError, RESTORE_IN_PROGRESS_STORAGE_KEY, assertCollectionUnchanged, assertRecordFormUnchanged, captureRecordFormBaseline, clearRestoreMarker, findStoredCollectionRecord, noteCollectionBaseline, persistJson, readJsonArray, readRestoreMarker, restoreStorageSnapshot, writeCollectionGuarded, writeRestoreMarker } from './storage.js';
@@ -5404,6 +5405,30 @@ window.addEventListener('hashchange', renderFigureProvenance);
 window.addEventListener('pfo:workspace-updated', renderFigureProvenance);
 $('#figure-provenance-reload')?.addEventListener('click', renderFigureProvenance);
 renderFigureProvenance();
+
+// WP30-05B-3 mount: research screening workspace (#686 module),
+// route #research-screening under Research. The existing
+// POST /api/v1/research/screen-explainability route is the only
+// computation path; the shell adapter mounts the workspace lazily
+// on first entry to the route and then keeps that one mount, so
+// criteria/figures the owner typed survive navigating away and
+// back (nothing is persisted, nothing is prefilled, and the
+// workspace registers no global listeners or timers to leak — its
+// listeners live on elements inside the host). The builder starts
+// empty: no default criteria set, threshold, version or universe
+// is supplied by the shell or the workspace.
+let researchScreeningMounted = false;
+function renderResearchScreening() {
+    if (window.location.hash !== '#research-screening' || researchScreeningMounted) return;
+    const host = $('#research-screening-host');
+    if (!host) return;
+    mountResearchScreeningWorkspace(host);
+    researchScreeningMounted = true;
+    const status = $('#research-screening-status');
+    if (status) status.textContent = 'Empty criteria builder — nothing prefilled, nothing saved';
+}
+window.addEventListener('hashchange', renderResearchScreening);
+renderResearchScreening();
 
 
 // Mobile navigation disclosure (A01-C10-01): at <=680px the toggle

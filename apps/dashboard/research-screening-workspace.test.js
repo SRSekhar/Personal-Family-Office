@@ -14,6 +14,7 @@ import {
     RESEARCH_SCREENING_ENDPOINT,
     RESEARCH_SCREENING_METRICS,
     RESEARCH_SCREENING_UNSUPPORTED,
+    RESEARCH_SCREENING_WORKSPACE_CSS,
     buildResearchScreenRequest,
     formatScreenValuePair,
     researchScreenReportView,
@@ -639,5 +640,25 @@ describe('copy and shell discipline audit', () => {
         // Mounting is by host element or explicit call; no shell file is read or written.
         expect(source).toContain('data-research-screening-workspace');
         expect(source).not.toMatch(/app\.js|index\.html|styles\.css|serve\.mjs/);
+    });
+
+    it('mounts without an injected style element; shell CSS mirrors the scoped rules', async () => {
+        // WP30-05B-3 mount defect: the shell CSP (style-src 'self',
+        // no unsafe-inline) blocks dynamically inserted style
+        // blocks, so the workspace must not inject one and the
+        // shell stylesheet carries the scoped rules instead.
+        const source = await readFile(
+            new URL('./research-screening-workspace.js', import.meta.url),
+            'utf8',
+        );
+        expect(source).not.toContain("element('style')");
+        const shellCss = await readFile(new URL('./styles.css', import.meta.url), 'utf8');
+        for (const rule of RESEARCH_SCREENING_WORKSPACE_CSS.split('}')
+            .map((part) => part.trim())
+            .filter(Boolean)) {
+            const selector = rule.split('{')[0].trim();
+            expect(shellCss, `shell stylesheet must carry ${selector}`).toContain(selector);
+        }
+        expect(shellCss).toContain('.research-screening-panel{');
     });
 });
