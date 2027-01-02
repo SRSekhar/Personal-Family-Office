@@ -77,6 +77,7 @@
                     <a class="nav-item" href="#onboarding-checklist"><span class="nav-icon">✓</span> Getting started</a>
                     <a class="nav-item" href="#financial-intelligence"><span class="nav-icon">◈</span> Financial intelligence</a>
                     <a class="nav-item" href="#net-worth-view"><span class="nav-icon">₹</span> Net worth</a>
+                    <a class="nav-item" href="#figure-provenance"><span class="nav-icon">◈</span> Figure provenance</a>
                     <a class="nav-item" href="#historical-snapshots"><span class="nav-icon">↗</span> History</a>
                 </div>
                 <div class="nav-destination" data-ia-destination="wealth" role="group" aria-labelledby="nav-destination-wealth">
@@ -2098,6 +2099,13 @@
                     <p class="empty-state" id="net-worth-categories-empty" hidden>No categories to show.</p>
                     <p class="form-note">See <a href="#historical-snapshots">History</a> for the dated snapshot trend and <a href="#records">Financial records</a> to add or edit records.</p>
                 </div>
+            </section>
+
+            <section class="panel figure-provenance-panel" id="figure-provenance" aria-labelledby="figure-provenance-heading">
+                <div class="panel-header"><div><p class="eyebrow">WHERE EACH FIGURE CAME FROM</p><h2 id="figure-provenance-heading">Figure provenance</h2></div><span class="panel-tag" id="figure-provenance-status" aria-live="polite">Not loaded yet</span></div>
+                <p class="financial-health-intro">Provenance badge and drill-down for the family net-worth totals, beside the <a href="#net-worth-view">Net worth</a> view: origin and confidence beside each total, every warning visible without expanding anything, and a keyboard-focusable drill-down listing per-input origin, excluded estimates by name, and the calculation path. A suppressed total shows its reason and is never shown as ₹0; missing and an explicit zero are different states. Demo or fixture data in a figure's chain is labelled untrusted.</p>
+                <div id="figure-provenance-host" aria-live="polite"></div>
+                <div class="button-row"><button class="button button-secondary button-small" id="figure-provenance-reload" type="button">Reload figure provenance</button></div>
             </section>
 
             <section class="panel" id="family-setup" aria-labelledby="family-setup-heading">

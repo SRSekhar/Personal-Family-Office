@@ -845,8 +845,11 @@ export function renderProvenanceDrillDown(documentRef, figurePayload) {
 export function renderNetWorthProvenanceCards(documentRef, payload) {
     const model = netWorthProvenanceViewModel(payload);
     const section = element(documentRef, 'section', 'provenance-workspace');
-    const style = element(documentRef, 'style', undefined, provenanceWorkspaceCss());
-    section.append(style);
+    // No injected <style> element: the shell CSP (style-src 'self',
+    // no unsafe-inline) blocks dynamically inserted style blocks, so
+    // the scoped rules live in the shell stylesheet (styles.css,
+    // mirroring provenanceWorkspaceCss(), pinned by test). Recorded
+    // mount defect, WP30-05B-2.
     section.append(element(documentRef, 'p', undefined, `Family net worth as of ${model.asOf}`));
     const cards = element(documentRef, 'div', 'provenance-cards');
     // Re-read the raw figures for badge/drill-down rendering; the
@@ -884,7 +887,6 @@ export function mountProvenanceWorkspace(root, payload) {
         root.append(renderNetWorthProvenanceCards(documentRef, payload));
     } catch (error) {
         const section = element(documentRef, 'section', 'provenance-workspace');
-        section.append(element(documentRef, 'style', undefined, provenanceWorkspaceCss()));
         section.append(
             element(
                 documentRef,
