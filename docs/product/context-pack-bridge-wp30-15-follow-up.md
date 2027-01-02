@@ -4,12 +4,14 @@ Status: owner ruling WP30-15 **A** (L1 aggregates maximum, per-pack
 preview + consent + share log). Slices 15-0 (verification), 15-A
 (canonical package) and 15-B (dashboard consent workspace module)
 are implemented in `packages/reports/src/ContextPackBridge.ts` and
-`apps/dashboard/context-pack-workspace.js`. Slice 15-C (shell mount,
-recorded-inputs wiring, portable-backup collection wiring, journey)
-is **not** in this slice, and export stays disabled until it lands.
-Classification: implemented + tested, awaiting shell/backup wiring —
+`apps/dashboard/context-pack-workspace.js`. The 15-C **prep** slice
+(non-shell) added the portable-backup collection wiring and the
+default-off enablement-flag mechanics below. The 15-C shell mount,
+recorded-inputs wiring, owner enable-action surface and journey are
+**not** in this slice. Classification: implemented + tested
+(package/workspace, unmounted), export flag-disabled — PARTIAL,
 not complete, and no household data can leave through this surface
-yet.
+yet. Merging the prep does not enable export.
 
 ## 15-0 verification gate (main `e7dc23e3`, before L1 export code)
 
@@ -70,18 +72,57 @@ Verified on the branch base, tests run under `TZ=Asia/Kolkata`:
   deliberately stops at the inbox record. There is no write path to
   ledger, holdings, tax, orders or settings.
 
-## 15-C wiring checklist (serialised behind shell/serve owners)
+## 15-C prep (non-shell): backup wiring + flag mechanics
+
+- `contextPackBridgeRecords` is an optional schema-v16 backup
+  collection: absent preserves existing records on restore,
+  present is strict-validated (hash-chained append-only share log,
+  tier L1 only, owner-attested inbox origin; tampered/relabelled
+  records refused whole). `backup.js` validates through the
+  dashboard mirror `apps/dashboard/context-pack-bridge-records.js`
+  (cross-checked against the canonical package validator in tests;
+  the backup module cannot statically import the generated runtime
+  without breaking serve/ops degraded modes). The server workspace
+  path stores, counts, online-backs-up and preserve-restores the
+  collection. `app.js` export/restore threading is shell work.
+- Export is behind a default-off flag whose state is an append-only,
+  hash-chained history of recorded owner actions
+  (`recordContextPackExportEnablementAction`). Enabling requires
+  owner attestation + tier-L1 acknowledgement in the recorded
+  action; there is no boolean `exportEnabled` option (passing one
+  is refused), and the canonical export function throws while the
+  flag is off. Disabling is the kill switch / rollback: export
+  stops immediately, the share log is retained append-only, and
+  import review of already-shared packs is unaffected. The
+  enablement record is stored separately
+  (`pfo-os.context-pack-export-enablement.v1`) and is **never**
+  carried by a portable backup — a backup file is not owner
+  approval, so a restore can never enable export. Corrupt or
+  fabricated enablement storage fails closed to disabled.
+- Payload retention default (unchanged, fail-closed): pack hash +
+  redaction-report hash + share log + inbox; the full payload is
+  not retained.
+
+### Owner decisions still owed (next-wave spec §9.4) — not decided here
+
+1. Flag mechanism: confirm the recorded owner-action history above
+   is the chosen mechanism, and where/how the owner performs the
+   enable action in the shell (no shipped surface records one yet).
+2. Payload retention: confirm hash + redaction report + share log
+   (current default) versus full-payload retention.
+3. Separately, after the shell mount and gate re-run on the exact
+   head: the recorded owner enable action itself. Merging any of
+   this does not enable export; the flag default stays off.
+
+## 15-C shell wiring checklist (serialised behind shell/serve owners)
 
 1. Mount `mountContextPackWorkspace` in the shell (nav per WP30-05
    IA), supplying `inputsProvider` from recorded aggregates with
    FigureProvenance origins and sensitive terms (member/institution/
-   holding names) for scanning.
-2. Wire `contextPackBridgeRecords` as an optional schema-v16 backup
-   collection (absent preserves, present strict-validated with
-   `validateContextPackBridgeRecords`), including `app.js` export/
-   restore threading, workspace-database collection counts and
-   smoke tripwires — then, and only then, mount with
-   `exportEnabled: true`.
+   holding names) for scanning; add `app.js` backup export/restore
+   threading for `contextPackBridgeRecords` and smoke tripwires.
+2. Owner enable-action surface per the §9.4 ruling above; export
+   stays impossible until a recorded enable action is in force.
 3. Journey step: preview → redaction report → consent → export →
    share-log entry; import → quarantine → review; 320/375px, focus
    contract. CI is the journey arbiter.
@@ -112,4 +153,5 @@ Verified on the branch base, tests run under `TZ=Asia/Kolkata`:
   packHash, included/withheld accounting, band boundaries, scan
   checks) before its hash enters the share log; malformed
   sensitive-terms input is a named refusal, not a TypeError.
-- Export remains disabled until 15-C shell/backup wiring.
+- Export remains disabled until the shell mount, the §9.4 owner
+  decisions and a recorded owner enable action are all in place.

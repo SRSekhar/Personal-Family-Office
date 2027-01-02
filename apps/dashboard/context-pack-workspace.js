@@ -1,6 +1,7 @@
 /**
  * WP30-15 chat-token context-pack bridge — dashboard consent surface
- * (15-B workspace slice; shell wiring is the serialised 15-C slice).
+ * (15-B workspace slice + 15-C prep flag mechanics; shell mount is
+ * the serialised shell slice).
  *
  * The owner picks a template, previews the literal L1 payload and
  * its redaction report, and only then may consent to export that
@@ -10,31 +11,44 @@
  * any mismatch, and accepted only into the bridge inbox as
  * note/task/scenario-draft/decision-entry drafts.
  *
- * Export is disabled by default (`exportEnabled: false`): the 15-0
- * gate decided bridge records live in a workspace optional
- * collection carried by the portable backup, and that shell/backup
- * wiring lands in 15-C. Until the shell mounts this module with
- * export enabled, no pack can leave through this surface. Nothing
- * here transmits anything externally; export hands the owner the
- * previewed bytes to carry themselves.
+ * Export is behind a default-off flag whose state is a recorded,
+ * append-only owner-action history (canonical package mechanics),
+ * never a boolean a host can flip: there is no `exportEnabled`
+ * option, and passing one is refused. Bridge records (share log +
+ * inbox) live in the workspace optional collection carried by the
+ * portable backup; the enablement record is stored separately and
+ * is never carried by a backup, so a restore cannot enable export.
+ * No shipped surface records an enable action yet — the owner
+ * enable-action surface and the flag/retention decisions are open
+ * owner items (next-wave spec §9.4) for the shell slice — so no
+ * pack can leave through this surface today. Disabling is the kill
+ * switch / rollback: it stops export immediately, retains the
+ * share log append-only, and does not affect import review.
+ * Nothing here transmits anything externally; export hands the
+ * owner the previewed bytes to carry themselves.
  *
  * All pack logic is canonical package code consumed through the
  * generated reports runtime — this module owns only UI state.
  */
 import {
+    CONTEXT_PACK_EXPORT_DISABLED_MESSAGE,
     CONTEXT_PACK_TEMPLATES,
     createContextPackPreview,
     decideContextPackInboxRecord,
     emptyContextPackBridgeRecords,
+    emptyContextPackExportEnablement,
     exportContextPackPreview,
+    isContextPackExportEnabled,
+    recordContextPackExportEnablementAction,
     recordContextPackImport,
     validateContextPackBridgeRecords,
+    validateContextPackExportEnablement,
     validateContextPackReply,
 } from './reports-runtime/ContextPackBridge.js';
 
 export const CONTEXT_PACK_BRIDGE_STORAGE_NAMESPACE = 'pfo-os.context-pack-bridge.v1';
-export const CONTEXT_PACK_EXPORT_DISABLED_REASON =
-    'Export is disabled until the shell and portable-backup wiring for bridge records lands (WP30-15 slice 15-C). Preview, redaction review and import review work locally; no pack can leave yet.';
+export const CONTEXT_PACK_ENABLEMENT_STORAGE_NAMESPACE = 'pfo-os.context-pack-export-enablement.v1';
+export const CONTEXT_PACK_EXPORT_DISABLED_REASON = CONTEXT_PACK_EXPORT_DISABLED_MESSAGE;
 
 function loadRecords(storage) {
     if (!storage) return emptyContextPackBridgeRecords();
@@ -45,6 +59,40 @@ function loadRecords(storage) {
     return validateContextPackBridgeRecords(JSON.parse(raw));
 }
 
+function loadEnablement(storage, supplied) {
+    // A host-supplied enablement record must validate whole; an
+    // invalid one fails closed to disabled, never to enabled.
+    if (supplied !== undefined) {
+        try {
+            return { enablement: validateContextPackExportEnablement(supplied), error: null };
+        } catch (error) {
+            return {
+                enablement: emptyContextPackExportEnablement(),
+                error:
+                    'Supplied export enablement record is invalid, so export stays disabled: ' +
+                    (error instanceof Error ? error.message : String(error)),
+            };
+        }
+    }
+    if (!storage) return { enablement: emptyContextPackExportEnablement(), error: null };
+    const raw = storage.getItem(CONTEXT_PACK_ENABLEMENT_STORAGE_NAMESPACE);
+    if (raw === null || raw === undefined) {
+        return { enablement: emptyContextPackExportEnablement(), error: null };
+    }
+    try {
+        return { enablement: validateContextPackExportEnablement(JSON.parse(raw)), error: null };
+    } catch (error) {
+        // Corrupt enablement storage fails closed: export disabled,
+        // import review unaffected, stored bytes left untouched.
+        return {
+            enablement: emptyContextPackExportEnablement(),
+            error:
+                'Stored export enablement record is invalid, so export stays disabled: ' +
+                (error instanceof Error ? error.message : String(error)),
+        };
+    }
+}
+
 /**
  * UI-state controller, testable without a DOM.
  *
@@ -52,14 +100,22 @@ function loadRecords(storage) {
  * - storage: { getItem, setItem } | null (records persistence)
  * - inputsProvider(templateId): { fields, sensitiveTerms } | null —
  *   exact recorded aggregates from the host; null = cannot compute.
- * - exportEnabled: boolean (default false, see module header)
+ * - enablement: recorded owner-action history (default: loaded
+ *   from storage, else empty = disabled; see module header). A
+ *   boolean `exportEnabled` option is refused — it is not a flag.
  * - download(text, filename): owner-carried export sink
  * - now(): Date | ISO string
  */
 export function createContextPackWorkspaceController(options = {}) {
+    if (options.exportEnabled !== undefined) {
+        throw new TypeError(
+            'exportEnabled is not an option: export is behind the default-off recorded ' +
+                'owner-action flag (see module header); a boolean cannot enable it.',
+        );
+    }
     const storage = options.storage ?? null;
     const inputsProvider = options.inputsProvider ?? null;
-    const exportEnabled = options.exportEnabled === true;
+    const loadedEnablement = loadEnablement(storage, options.enablement);
     const download = options.download ?? null;
     const now = options.now ?? (() => new Date());
     const nowIso = () => {
@@ -74,6 +130,8 @@ export function createContextPackWorkspaceController(options = {}) {
         preview: null,
         consentChecked: false,
         records: loadRecords(storage),
+        enablement: loadedEnablement.enablement,
+        enablementError: loadedEnablement.error,
         lastImport: null,
         error: null,
         notice: null,
@@ -98,6 +156,53 @@ export function createContextPackWorkspaceController(options = {}) {
     function commitRecords(nextRecords) {
         persist(nextRecords);
         state.records = nextRecords;
+    }
+
+    function isExportEnabled() {
+        return isContextPackExportEnabled(state.enablement);
+    }
+
+    /**
+     * Record an owner enable/disable action (persist first, like
+     * records). Enable requires owner attestation + tier-L1
+     * acknowledgement; disable is the kill switch / rollback and is
+     * always recordable. No shipped UI calls the enable direction
+     * yet (§9.4 owner items + shell slice); this is the mechanics
+     * that surface will use, and the share log is retained either
+     * way.
+     */
+    function recordEnablementAction(action, attestation = {}) {
+        state.error = null;
+        state.notice = null;
+        try {
+            if (state.enablementError !== null) {
+                // Never launder a corrupt/fabricated enablement
+                // record into a clean history by overwriting it;
+                // export stays disabled until the owner resolves
+                // the stored record (recovery surface is §9.4/shell).
+                throw new RangeError(state.enablementError);
+            }
+            const next = recordContextPackExportEnablementAction(state.enablement, {
+                action,
+                recordedAt: nowIso(),
+                attestedByOwner: attestation.attestedByOwner,
+                acknowledgedTier: attestation.acknowledgedTier,
+            });
+            if (storage) {
+                storage.setItem(CONTEXT_PACK_ENABLEMENT_STORAGE_NAMESPACE, JSON.stringify(next));
+            }
+            state.enablement = next;
+            state.enablementError = null;
+            if (action === 'disable') state.consentChecked = false;
+            state.notice =
+                action === 'enable'
+                    ? 'Export enabled by recorded owner action. Per-pack preview and consent still apply.'
+                    : 'Export disabled (kill switch). Share log retained; import review unaffected.';
+            return true;
+        } catch (error) {
+            state.error = error instanceof Error ? error.message : String(error);
+            return false;
+        }
     }
 
     function invalidatePreview() {
@@ -142,7 +247,7 @@ export function createContextPackWorkspaceController(options = {}) {
 
     function canExport() {
         return Boolean(
-            exportEnabled &&
+            isExportEnabled() &&
             state.preview &&
             state.consentChecked &&
             state.destinationLabel.trim() !== '',
@@ -154,8 +259,8 @@ export function createContextPackWorkspaceController(options = {}) {
         state.notice = null;
         let result;
         try {
-            if (!exportEnabled) {
-                throw new RangeError(CONTEXT_PACK_EXPORT_DISABLED_REASON);
+            if (!isExportEnabled()) {
+                throw new RangeError(state.enablementError ?? CONTEXT_PACK_EXPORT_DISABLED_REASON);
             }
             if (!state.preview) {
                 throw new RangeError('Preview the pack before export; consent is per pack.');
@@ -183,6 +288,7 @@ export function createContextPackWorkspaceController(options = {}) {
                     exactValueTerms: previewExactValueTerms,
                 },
                 state.records.shareLog,
+                state.enablement,
             );
             // The share log is persisted before the bytes are handed
             // over, so no pack can leave unlogged. If persisting
@@ -298,7 +404,8 @@ export function createContextPackWorkspaceController(options = {}) {
 
     return {
         state,
-        exportEnabled,
+        isExportEnabled,
+        recordEnablementAction,
         setTemplate(templateId) {
             if (!CONTEXT_PACK_TEMPLATES[templateId]) {
                 state.error = `Unknown template "${String(templateId)}".`;
@@ -343,15 +450,17 @@ function labelled(labelText, control) {
 
 /**
  * Mount the consent surface into a host element. The shell slice
- * (15-C) supplies the host, inputsProvider and export enablement;
- * until then this module is implemented and tested but not reachable
- * in the shipped shell.
+ * supplies the host and inputsProvider; export enablement comes
+ * only from a recorded owner action (no enable control is rendered
+ * here — that surface is a §9.4 owner decision for the shell
+ * slice). Until the shell mounts it, this module is implemented
+ * and tested but not reachable in the shipped shell.
  */
 export function mountContextPackWorkspace(root, options = {}) {
     const controller = createContextPackWorkspaceController({
         storage: options.storage ?? window.localStorage,
         inputsProvider: options.inputsProvider ?? null,
-        exportEnabled: options.exportEnabled === true,
+        enablement: options.enablement,
         download:
             options.download ??
             ((text, filename) => {
@@ -377,9 +486,19 @@ export function mountContextPackWorkspace(root, options = {}) {
                 'institutions or holdings. Preview is the literal payload; consent is per pack.',
         ),
     );
-    if (!controller.exportEnabled) {
-        section.append(element('p', 'form-note', CONTEXT_PACK_EXPORT_DISABLED_REASON));
+    if (!controller.isExportEnabled()) {
+        section.append(
+            element('p', 'form-note', state.enablementError ?? CONTEXT_PACK_EXPORT_DISABLED_REASON),
+        );
     }
+    section.append(
+        element(
+            'p',
+            'form-note',
+            'PFO makes no claim about the receiving chat account posture (for example ' +
+                'training opt-out); that is the owner to confirm per product.',
+        ),
+    );
 
     const templateSelect = element('select');
     for (const template of Object.values(CONTEXT_PACK_TEMPLATES)) {
