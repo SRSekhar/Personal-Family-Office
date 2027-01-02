@@ -457,6 +457,7 @@ export function buildResearchScreenRequest(form) {
 }
 
 const OWN_HOLDING_BASES = new Set(['verified', 'manual-estimate', 'demo', 'fixture']);
+const OWN_HOLDING_OWNERSHIP_BASES = new Set(['actual', 'beneficial']);
 const OWN_HOLDING_UNTRUSTED_BASES = new Set(['demo', 'fixture']);
 
 /**
@@ -469,8 +470,14 @@ const OWN_HOLDING_UNTRUSTED_BASES = new Set(['demo', 'fixture']);
  * missing, never zero, never fail. An explicit recorded zero stays
  * zero and distinct from a value that was not recorded (`null`).
  * Demo/fixture holdings are labelled untrusted. Recorded order is
- * preserved; nothing is sorted. Any invalid holding refuses the
- * whole batch by name (all-or-nothing, like the screen itself).
+ * preserved; nothing is sorted. Member id and ownership basis are
+ * carried verbatim into the display row and the source reference.
+ * A future-dated as-of (against a supplied `now`) is labelled
+ * future-dated and refused, and an invalid supplied `now` is
+ * flagged rather than silently ignored. Any invalid holding
+ * refuses the whole batch by name (all-or-nothing, like the screen
+ * itself): a refused batch returns no instruments and no rows, so
+ * no partial batch can be rendered or screened.
  */
 export function adaptOwnRecordedHoldings(holdings, { now } = {}) {
     const errors = [];
@@ -491,8 +498,18 @@ export function adaptOwnRecordedHoldings(holdings, { now } = {}) {
                 'supported per batch; none were dropped to fit.',
         );
     }
-    const nowMs =
-        typeof now === 'string' && isCanonicalTimestamp(now) ? new Date(now).getTime() : null;
+    let nowMs = null;
+    if (now !== undefined) {
+        if (typeof now === 'string' && isCanonicalTimestamp(now)) {
+            nowMs = new Date(now).getTime();
+        } else {
+            errors.push(
+                'The supplied "now" timestamp is invalid, so holding ages and ' +
+                    'future-dated as-of values cannot be checked; the batch is refused ' +
+                    'rather than checked against a guessed time.',
+            );
+        }
+    }
     const seenIds = new Set();
     const instruments = [];
     const rows = [];
@@ -504,6 +521,16 @@ export function adaptOwnRecordedHoldings(holdings, { now } = {}) {
             errors.push(`${label}: recorded holding id "${instrumentId}" is duplicated.`);
         }
         seenIds.add(instrumentId);
+        const memberId = text(holding?.memberId);
+        if (memberId === '') errors.push(`${label}: recorded member id is required.`);
+        const ownershipBasis = text(holding?.ownershipBasis);
+        if (!OWN_HOLDING_OWNERSHIP_BASES.has(ownershipBasis)) {
+            errors.push(
+                `${label}: ownership basis "${ownershipBasis}" is not a recorded ` +
+                    'ownership basis this screen can label, so the holding is refused ' +
+                    'rather than relabelled.',
+            );
+        }
         const name = text(holding?.description);
         const assetClass = text(holding?.assetClass);
         const valuationBasis = text(holding?.valuationBasis);
@@ -522,6 +549,12 @@ export function adaptOwnRecordedHoldings(holdings, { now } = {}) {
             errors.push(
                 `${label}: recorded as-of must be a canonical timestamp; ` +
                     'it is never defaulted to now.',
+            );
+        }
+        if (nowMs !== null && isCanonicalTimestamp(asOf) && new Date(asOf).getTime() > nowMs) {
+            errors.push(
+                `${label}: recorded as-of ${asOf} is future-dated against now ${now}; ` +
+                    'a future-dated holding is refused, never screened as current.',
             );
         }
         const recordedAt = text(holding?.recordedAt);
@@ -546,6 +579,8 @@ export function adaptOwnRecordedHoldings(holdings, { now } = {}) {
                 : null;
         rows.push({
             instrumentId,
+            memberId,
+            ownershipBasis,
             name: name === '' ? null : name,
             assetClass: assetClass === '' ? null : assetClass,
             recordedValuePaise,
@@ -568,6 +603,8 @@ export function adaptOwnRecordedHoldings(holdings, { now } = {}) {
         });
         const referenceParts = [
             `recorded holding ${instrumentId}`,
+            `member ${memberId}`,
+            `ownership basis ${ownershipBasis}`,
             `basis ${valuationBasis}`,
             ...(assetClass === '' ? [] : [`asset class ${assetClass}`]),
             ...(recordedAt === '' ? [] : [`recorded ${recordedAt}`]),
@@ -585,7 +622,7 @@ export function adaptOwnRecordedHoldings(holdings, { now } = {}) {
         if (name !== '') instrument.name = name;
         instruments.push(instrument);
     });
-    if (errors.length > 0) return { ok: false, errors, instruments: [], rows };
+    if (errors.length > 0) return { ok: false, errors, instruments: [], rows: [] };
     return { ok: true, errors: [], instruments, rows };
 }
 
@@ -594,10 +631,10 @@ export function adaptOwnRecordedHoldings(holdings, { now } = {}) {
  * session-only criteria over their recorded holdings. Same route,
  * same body shape, nothing persisted.
  */
-export function buildOwnDataScreenRequest(form, holdings) {
+export function buildOwnDataScreenRequest(form, holdings, { now } = {}) {
     const errors = [];
     const criteriaSet = buildCriteriaSet(form, errors);
-    const adapted = adaptOwnRecordedHoldings(holdings);
+    const adapted = adaptOwnRecordedHoldings(holdings, { now });
     errors.push(...adapted.errors);
     if (errors.length > 0) return { ok: false, errors };
     return { ok: true, body: { criteriaSet, instruments: adapted.instruments } };
@@ -780,6 +817,10 @@ function metricSelect() {
  * reader users land on the outcome of a run.
  */
 export function mountResearchScreeningWorkspace(root, { fetchImpl, ownHoldings, now } = {}) {
+    // The live mount checks ages and future-dated holdings against
+    // today unless the caller pins `now` (tests do). An invalid
+    // pinned `now` is passed through so the adapter flags it.
+    const effectiveNow = now === undefined ? new Date().toISOString() : now;
     root.classList.add('research-screening-workspace');
     root.replaceChildren();
     // No injected style element: the shell content-security policy
@@ -878,7 +919,7 @@ export function mountResearchScreeningWorkspace(root, { fetchImpl, ownHoldings, 
 
         ownPanel = element('fieldset');
         ownPanel.append(element('legend', null, 'Your recorded holdings'));
-        const adapted = adaptOwnRecordedHoldings(ownHoldings, { now });
+        const adapted = adaptOwnRecordedHoldings(ownHoldings, { now: effectiveNow });
         if (ownHoldings.length === 0) {
             ownPanel.append(
                 element(
@@ -898,6 +939,8 @@ export function mountResearchScreeningWorkspace(root, { fetchImpl, ownHoldings, 
             const head = element('tr');
             for (const heading of [
                 'Recorded holding',
+                'Member',
+                'Ownership basis',
                 'Asset class',
                 'Recorded value',
                 'Basis',
@@ -917,6 +960,8 @@ export function mountResearchScreeningWorkspace(root, { fetchImpl, ownHoldings, 
                         row.name ? `${row.name} (${row.instrumentId})` : row.instrumentId,
                     ),
                 );
+                tr.append(element('td', null, row.memberId));
+                tr.append(element('td', null, row.ownershipBasis));
                 tr.append(element('td', null, row.assetClass ?? 'Not recorded'));
                 tr.append(element('td', null, row.recordedValueText));
                 tr.append(element('td', null, row.basisLabel));
@@ -1023,14 +1068,6 @@ export function mountResearchScreeningWorkspace(root, { fetchImpl, ownHoldings, 
     }
     addInstrumentButton.addEventListener('click', addInstrumentCard);
     addInstrumentCard();
-    if (dataSourceSelect !== null && ownPanel !== null) {
-        dataSourceSelect.addEventListener('change', () => {
-            const own = dataSourceSelect.value === 'own-recorded';
-            ownPanel.hidden = !own;
-            instrumentsFieldset.hidden = own;
-        });
-    }
-
     const runButton = element('button', null, 'Explain screen');
     runButton.type = 'button';
     const status = element('p', 'rs-note');
@@ -1039,6 +1076,23 @@ export function mountResearchScreeningWorkspace(root, { fetchImpl, ownHoldings, 
     results.tabIndex = -1;
     results.setAttribute('aria-label', 'Screening results');
     root.append(runButton, status, results);
+
+    // Switching the data source invalidates any earlier run: results
+    // and status from the other mode must never sit beside this
+    // mode's inputs as if they described them. The generation guard
+    // also stops an in-flight run from repainting stale results
+    // after a switch.
+    let runGeneration = 0;
+    if (dataSourceSelect !== null && ownPanel !== null) {
+        dataSourceSelect.addEventListener('change', () => {
+            const own = dataSourceSelect.value === 'own-recorded';
+            ownPanel.hidden = !own;
+            instrumentsFieldset.hidden = own;
+            runGeneration += 1;
+            results.replaceChildren();
+            status.textContent = '';
+        });
+    }
 
     function readForm() {
         const criteria = [...criteriaList.querySelectorAll('[data-criterion-row]')].map((row) => ({
@@ -1151,9 +1205,10 @@ export function mountResearchScreeningWorkspace(root, { fetchImpl, ownHoldings, 
     }
 
     runButton.addEventListener('click', async () => {
+        const generation = runGeneration;
         const built =
             dataSourceSelect?.value === 'own-recorded'
-                ? buildOwnDataScreenRequest(readForm(), ownHoldings)
+                ? buildOwnDataScreenRequest(readForm(), ownHoldings, { now: effectiveNow })
                 : buildResearchScreenRequest(readForm());
         if (!built.ok) {
             results.replaceChildren();
@@ -1168,9 +1223,11 @@ export function mountResearchScreeningWorkspace(root, { fetchImpl, ownHoldings, 
         status.textContent = 'Explaining your screen against your criteria…';
         try {
             const views = await runResearchScreen(built.body, fetchImpl);
+            if (generation !== runGeneration) return;
             renderResults(views);
             status.textContent = 'Screen explained. Nothing was saved.';
         } catch (error) {
+            if (generation !== runGeneration) return;
             results.replaceChildren();
             results.append(
                 element('h3', null, 'Batch refused'),

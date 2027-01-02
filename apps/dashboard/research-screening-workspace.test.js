@@ -19,6 +19,7 @@ import {
     buildOwnDataScreenRequest,
     buildResearchScreenRequest,
     formatScreenValuePair,
+    mountResearchScreeningWorkspace,
     researchScreenReportView,
     runResearchScreen,
     toCanonicalTimestamp,
@@ -636,13 +637,16 @@ describe('own recorded holdings adapter (N7-A, D-N7 A session criteria)', () => 
                     sourceName: 'Owner statement note',
                     sourceTimestamp: AS_OF,
                     sourceReference:
-                        'recorded holding holding-1; basis manual-estimate; ' +
+                        'recorded holding holding-1; member member-1; ' +
+                        'ownership basis actual; basis manual-estimate; ' +
                         `asset class equity; recorded ${AS_OF}`,
                 },
                 financials: {},
             },
         ]);
         expect(adapted.rows[0]).toMatchObject({
+            memberId: 'member-1',
+            ownershipBasis: 'actual',
             recordedValuePaise: 123456,
             valuationBasis: 'manual-estimate',
             untrusted: false,
@@ -701,6 +705,7 @@ describe('own recorded holdings adapter (N7-A, D-N7 A session criteria)', () => 
         expect(refused.ok).toBe(false);
         expect(refused.errors.join(' ')).toMatch(/refused rather than relabelled/);
         expect(refused.instruments).toEqual([]);
+        expect(refused.rows).toEqual([]);
     });
 
     it('refuses empty, duplicate, sub-paise, undated and over-cap batches by name', () => {
@@ -735,6 +740,291 @@ describe('own recorded holdings adapter (N7-A, D-N7 A session criteria)', () => 
         expect(RESEARCH_SCREENING_COPY.sessionCriteria).toMatch(/not saved/);
         expect(RESEARCH_SCREENING_COPY.ownDataMissing).toMatch(/missing is not zero/);
         expect(RESEARCH_SCREENING_COPY.ownData).toMatch(/Nothing is fetched/);
+    });
+
+    it('carries member and ownership basis verbatim and refuses unknown ownership', () => {
+        const adapted = adaptOwnRecordedHoldings([
+            holding({ memberId: 'member-9', ownershipBasis: 'beneficial' }),
+        ]);
+        expect(adapted.ok).toBe(true);
+        expect(adapted.rows[0].memberId).toBe('member-9');
+        expect(adapted.rows[0].ownershipBasis).toBe('beneficial');
+        expect(adapted.instruments[0].source.sourceReference).toContain('member member-9');
+        expect(adapted.instruments[0].source.sourceReference).toContain(
+            'ownership basis beneficial',
+        );
+        const unknown = adaptOwnRecordedHoldings([holding({ ownershipBasis: 'guessed' })]);
+        expect(unknown.ok).toBe(false);
+        expect(unknown.errors.join(' ')).toMatch(/ownership basis "guessed"/);
+        expect(unknown.instruments).toEqual([]);
+        expect(unknown.rows).toEqual([]);
+        const noMember = adaptOwnRecordedHoldings([holding({ memberId: '' })]);
+        expect(noMember.ok).toBe(false);
+        expect(noMember.errors.join(' ')).toMatch(/recorded member id is required/);
+        expect(noMember.instruments).toEqual([]);
+        expect(noMember.rows).toEqual([]);
+    });
+
+    it('future-dated as-of is labelled and refused; invalid now is flagged', () => {
+        const future = adaptOwnRecordedHoldings([holding({ asOf: '2027-01-11T00:00:00.000Z' })], {
+            now: '2027-01-10T00:00:00.000Z',
+        });
+        expect(future.ok).toBe(false);
+        expect(future.errors.join(' ')).toMatch(/future-dated/);
+        expect(future.instruments).toEqual([]);
+        expect(future.rows).toEqual([]);
+        const built = buildOwnDataScreenRequest(
+            form(),
+            [holding({ asOf: '2027-01-11T00:00:00.000Z' })],
+            { now: '2027-01-10T00:00:00.000Z' },
+        );
+        expect(built.ok).toBe(false);
+        expect(built.errors.join(' ')).toMatch(/future-dated/);
+        for (const badNow of ['not-a-timestamp', '2027-01-10', 12345, null]) {
+            const invalid = adaptOwnRecordedHoldings([holding()], { now: badNow });
+            expect(invalid.ok).toBe(false);
+            expect(invalid.errors.join(' ')).toMatch(/"now" timestamp is invalid/);
+            expect(invalid.instruments).toEqual([]);
+            expect(invalid.rows).toEqual([]);
+        }
+    });
+
+    it('an invalid batch returns no rows and no instruments (all-or-nothing)', () => {
+        const mixed = adaptOwnRecordedHoldings([
+            holding({ id: 'good' }),
+            holding({ id: 'bad', valueMinorUnits: 1.5 }),
+        ]);
+        expect(mixed.ok).toBe(false);
+        expect(mixed.instruments).toEqual([]);
+        expect(mixed.rows).toEqual([]);
+        const duplicate = adaptOwnRecordedHoldings([holding(), holding()]);
+        expect(duplicate.rows).toEqual([]);
+        const many = Array.from({ length: MAX_SCREEN_INSTRUMENTS + 1 }, (_, index) =>
+            holding({ id: `holding-${String(index)}` }),
+        );
+        expect(adaptOwnRecordedHoldings(many).rows).toEqual([]);
+    });
+});
+
+// Minimal DOM stand-in for the behavioural mount test: just the
+// surface mountResearchScreeningWorkspace uses (append, dataset,
+// querySelector(All) for data-* selectors, listeners, hidden).
+class FakeElement {
+    constructor(tag) {
+        this.tagName = tag.toUpperCase();
+        this.children = [];
+        this.parent = null;
+        this.className = '';
+        this.dataset = {};
+        this.attributes = {};
+        this.listeners = {};
+        this.ownText = '';
+        this.hidden = false;
+        this.disabled = false;
+        this.classList = { add: () => {} };
+        this.focused = false;
+        this._value = undefined;
+    }
+
+    append(...nodes) {
+        for (const node of nodes) {
+            node.parent = this;
+            this.children.push(node);
+        }
+    }
+
+    replaceChildren(...nodes) {
+        this.children = [];
+        this.ownText = '';
+        this.append(...nodes);
+    }
+
+    remove() {
+        if (this.parent) {
+            this.parent.children = this.parent.children.filter((child) => child !== this);
+            this.parent = null;
+        }
+    }
+
+    setAttribute(name, value) {
+        this.attributes[name] = value;
+    }
+
+    addEventListener(type, listener) {
+        (this.listeners[type] ??= []).push(listener);
+    }
+
+    async dispatch(type) {
+        for (const listener of this.listeners[type] ?? []) await listener();
+    }
+
+    focus() {
+        this.focused = true;
+    }
+
+    set textContent(value) {
+        this.ownText = value;
+        this.children = [];
+    }
+
+    get textContent() {
+        return this.ownText + this.children.map((child) => child.textContent).join('');
+    }
+
+    set value(next) {
+        this._value = next;
+    }
+
+    get value() {
+        if (this._value !== undefined) return this._value;
+        if (this.tagName === 'SELECT') {
+            const first = this.children.find((child) => child.tagName === 'OPTION');
+            return first ? first.value : '';
+        }
+        return '';
+    }
+
+    descendants() {
+        return this.children.flatMap((child) => [child, ...child.descendants()]);
+    }
+
+    matches(selector) {
+        const match = /^\[data-([a-z-]+)(?:="([^"]*)")?\]$/.exec(selector);
+        if (!match) throw new Error(`unsupported selector ${selector}`);
+        const key = match[1].replace(/-([a-z])/g, (_, letter) => letter.toUpperCase());
+        return match[2] === undefined ? key in this.dataset : this.dataset[key] === match[2];
+    }
+
+    querySelectorAll(selector) {
+        return this.descendants().filter((node) => node.matches(selector));
+    }
+
+    querySelector(selector) {
+        return this.querySelectorAll(selector)[0] ?? null;
+    }
+}
+
+describe('mounted workspace own-data mode (behavioural)', () => {
+    it('runs own mode with empty financials and clears results/status on mode switch', async () => {
+        const sentBodies = [];
+        const fetchImpl = async (url, init) => {
+            expect(url).toBe(RESEARCH_SCREENING_ENDPOINT);
+            const body = JSON.parse(init.body);
+            sentBodies.push(body);
+            return {
+                ok: true,
+                status: 200,
+                json: async () => ({
+                    advisoryOnly: true,
+                    screenReports: explainScreenForInstruments(body.criteriaSet, body.instruments),
+                }),
+            };
+        };
+        const previousDocument = globalThis.document;
+        globalThis.document = {
+            createElement: (tag) => new FakeElement(tag),
+            querySelector: () => null,
+        };
+        try {
+            const root = new FakeElement('div');
+            const mounted = mountResearchScreeningWorkspace(root, {
+                fetchImpl,
+                ownHoldings: [
+                    {
+                        id: 'holding-1',
+                        memberId: 'member-1',
+                        assetClass: 'equity',
+                        description: 'Synthetic recorded holding',
+                        valueMinorUnits: 123456,
+                        ownershipBasis: 'actual',
+                        valuationBasis: 'manual-estimate',
+                        valuationSource: 'Owner statement note',
+                        asOf: AS_OF,
+                        recordedAt: AS_OF,
+                    },
+                ],
+                now: '2027-01-10T00:00:00.000Z',
+            });
+            const all = () => root.descendants();
+            const byText = (tag, text) =>
+                all().find((node) => node.tagName === tag && node.textContent === text);
+            const dataSource = all().find(
+                (node) =>
+                    node.tagName === 'SELECT' &&
+                    node.children.some((option) => option.value === 'own-recorded'),
+            );
+            const ownPanel = all().find(
+                (node) =>
+                    node.tagName === 'FIELDSET' &&
+                    node.children[0]?.textContent === 'Your recorded holdings',
+            );
+            const instrumentsPanel = all().find(
+                (node) =>
+                    node.tagName === 'FIELDSET' &&
+                    node.children[0]?.textContent === 'Instruments and your figures',
+            );
+            const results = all().find(
+                (node) => node.attributes['aria-label'] === 'Screening results',
+            );
+            const status = all().find((node) => node.attributes['aria-live'] === 'polite');
+            const runButton = byText('BUTTON', 'Explain screen');
+            expect(mounted.readDataSource()).toBe('caller-supplied');
+            expect(ownPanel.hidden).toBe(true);
+            expect(ownPanel.textContent).toContain('member-1');
+            expect(ownPanel.textContent).toContain('actual');
+
+            // Session criteria, filled once and reused across modes.
+            const inputs = all().filter((node) => node.tagName === 'INPUT');
+            inputs.find((node) => node.placeholder?.includes('criteria set')).value =
+                'owner-screen';
+            inputs.find((node) => node.placeholder?.includes('version number')).value = '1';
+            const criterion = root.querySelector('[data-criterion-row]');
+            criterion.querySelector('[data-field="id"]').value = 'leverage';
+            criterion.querySelector('[data-field="metric"]').value = 'debt-to-equity';
+            criterion.querySelector('[data-field="operator"]').value = 'at-most';
+            criterion.querySelector('[data-field="threshold"]').value = '0.5';
+
+            // Caller mode with blank instrument fields: refused locally,
+            // results and status populated...
+            await runButton.dispatch('click');
+            expect(sentBodies).toEqual([]);
+            expect(results.textContent).toContain('Not sent');
+            expect(status.textContent).not.toBe('');
+
+            // ...and switching to own mode clears both.
+            dataSource.value = 'own-recorded';
+            await dataSource.dispatch('change');
+            expect(mounted.readDataSource()).toBe('own-recorded');
+            expect(ownPanel.hidden).toBe(false);
+            expect(instrumentsPanel.hidden).toBe(true);
+            expect(results.textContent).toBe('');
+            expect(status.textContent).toBe('');
+
+            // Own mode run: empty financials, missing not fail/zero.
+            await runButton.dispatch('click');
+            expect(sentBodies).toHaveLength(1);
+            expect(sentBodies[0].instruments).toHaveLength(1);
+            expect(sentBodies[0].instruments[0].financials).toEqual({});
+            expect(sentBodies[0].instruments[0].source.sourceReference).toContain(
+                'member member-1',
+            );
+            expect(sentBodies[0].instruments[0].source.sourceReference).toContain(
+                'ownership basis actual',
+            );
+            expect(results.textContent).toContain('Missing');
+            expect(status.textContent).toBe('Screen explained. Nothing was saved.');
+
+            // Switching back clears the own-mode results and status too.
+            dataSource.value = 'caller-supplied';
+            await dataSource.dispatch('change');
+            expect(ownPanel.hidden).toBe(true);
+            expect(instrumentsPanel.hidden).toBe(false);
+            expect(results.textContent).toBe('');
+            expect(status.textContent).toBe('');
+        } finally {
+            if (previousDocument === undefined) delete globalThis.document;
+            else globalThis.document = previousDocument;
+        }
     });
 });
 
