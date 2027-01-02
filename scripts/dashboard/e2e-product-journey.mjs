@@ -48,6 +48,11 @@
  *      through the real route with an unknown contribution plan
  *      (unknown is not zero), conflicts section rendered, nothing
  *      saved, and 320/375px containment. No dialog is opened.
+ *   2L. Scenario lab (WP30-05B-5) — every base field blank (no
+ *      prefilled return/inflation), two identical synthetic
+ *      scenarios compared through the real route (exact-zero
+ *      delta, caller order, disclosures + disclaimer visible),
+ *      and 320/375px containment. No dialog is opened.
  *   2B. Ledger seeding — the synthetic ledger is seeded from the
  *      family account ids step 2 created (the ledger account ids
  *      match the family account ids here only because the seed copies
@@ -171,7 +176,7 @@ const NAV_TARGETS = [
     '#investment-exposure-workspace', '#investment-exposure-policy-workspace',
     '#investment-drawdown-calendar', '#investment-period-comparison', '#investment-performance', '#tax-lots',
     '#instrument-classification-workspace', '#research-screening',
-    '#fire-planner', '#fire-simulator', '#goal-tracker', '#goal-earmarking', '#cash-flow', '#loan-calculator', '#return-risk-analysis',
+    '#fire-planner', '#fire-simulator', '#goal-tracker', '#goal-earmarking', '#scenario-lab', '#cash-flow', '#loan-calculator', '#return-risk-analysis',
     '#growth-projection', '#cagr-calculator', '#tax-estimator', '#research',
     '#backtesting-datasets', '#backtesting-runs', '#backtesting-run-history', '#paper-portfolio',
     '#investment-statement-reconciliation', '#ledger-reconciliation-findings-log',
@@ -1215,6 +1220,55 @@ tracker.step('2G. goal earmarking mount');
     }
     await page.setViewportSize({ width: 1280, height: 720 });
     assertNoPageErrors(pageErrors, 'goal earmarking mount');
+
+tracker.step('2L. scenario lab mount');
+    // 2L. Scenario lab (WP30-05B-5): base assumptions start blank;
+    // the journey enters its own synthetic assumptions and compares
+    // two identical scenarios, so the delta is exactly zero.
+    await page.goto(baseUrl + '#scenario-lab', { waitUntil: 'load' });
+    const scenarioPanel = page.locator('#scenario-lab');
+    await scenarioPanel.getByText('Nothing is prefilled by this workspace')
+        .waitFor({ timeout: 10000 });
+    assert.equal(await scenarioPanel.locator('[data-base-field]').evaluateAll(
+        (inputs) => inputs.every((input) => input.value === '')), true,
+        'scenario lab base fields start blank — no assumed return or inflation');
+    assert.equal(await page.locator('.nav-item[href="#scenario-lab"]').getAttribute('aria-current'), 'page');
+    const scenarioBase = {
+        asOfDate: '2027-01-01', currentAgeYears: '35', investableAssetsRupees: '5000000',
+        illiquidAssetsRupees: '0', liabilitiesRupees: '0', monthlyContributionRupees: '100000',
+        annualContributionGrowthPercent: '5', expectedAnnualReturnPercent: '10',
+        annualInflationPercent: '5', monthlyExpensesTodayRupees: '50000',
+        withdrawalRatePercent: '4', targetAgeYears: '50', lifeExpectancyAgeYears: '85',
+    };
+    for (const [field, value] of Object.entries(scenarioBase)) {
+        await scenarioPanel.locator('[data-base-field="' + field + '"]').fill(value);
+    }
+    const scenarioCards = scenarioPanel.locator('fieldset', { hasText: 'your name, your order' });
+    await scenarioCards.nth(0).locator('input').first().fill('Reference');
+    await scenarioCards.nth(1).locator('input').first().fill('Identical copy');
+    await scenarioCards.nth(1).locator('select').first().selectOption('unchanged');
+    await scenarioPanel.getByRole('button', { name: 'Compare scenarios' }).click();
+    await scenarioPanel.getByText('Comparison (caller order; not ranked)')
+        .waitFor({ timeout: 10000 });
+    const scenarioText = await scenarioPanel.innerText();
+    assert.ok(scenarioText.indexOf('Reference') < scenarioText.indexOf('Identical copy'),
+        'scenario columns render in caller order');
+    assert.match(scenarioText, /Disclosures/);
+    assert.match(scenarioText, /₹0/);
+    for (const width of [375, 320]) {
+        await page.setViewportSize({ width, height: 800 });
+        assert.equal(await page.evaluate(() =>
+            globalThis.document.documentElement.scrollWidth
+                <= globalThis.document.documentElement.clientWidth + 1), true,
+            'no document horizontal overflow at ' + width + 'px on scenario lab');
+        assert.equal(await scenarioPanel.evaluate((node) =>
+            node.scrollWidth <= node.clientWidth + 1), true,
+            'scenario lab panel does not overflow at ' + width + 'px');
+        assert.equal(await page.getByRole('button', { name: 'Menu', exact: true }).count(), 1,
+            'exactly one Menu toggle at ' + width + 'px');
+    }
+    await page.setViewportSize({ width: 1280, height: 720 });
+    assertNoPageErrors(pageErrors, 'scenario lab mount');
 
     tracker.step('2B. ledger seeding');
     // 2B. Seed the ledger from the family account ids step 2 created,

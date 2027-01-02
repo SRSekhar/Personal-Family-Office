@@ -46,6 +46,7 @@ import { destinationForRoute, iaRouteLabel } from './information-architecture.js
 import { mountProvenanceWorkspace } from './provenance-workspace.js';
 import { mountResearchScreeningWorkspace } from './research-screening-workspace.js';
 import { mountGoalEarmarkingWorkspace } from './goal-earmarking-workspace.js';
+import { mountScenarioLabWorkspace } from './scenario-lab-workspace.js';
 import { filterFinancialRecords } from './record-filter.js';
 import { sortFinancialRecords } from './record-sort.js';
 import { CrossTabDivergenceError, RESTORE_IN_PROGRESS_STORAGE_KEY, assertCollectionUnchanged, assertRecordFormUnchanged, captureRecordFormBaseline, clearRestoreMarker, findStoredCollectionRecord, noteCollectionBaseline, persistJson, readJsonArray, readRestoreMarker, restoreStorageSnapshot, writeCollectionGuarded, writeRestoreMarker } from './storage.js';
@@ -5451,6 +5452,28 @@ function renderGoalEarmarking() {
 }
 window.addEventListener('hashchange', renderGoalEarmarking);
 renderGoalEarmarking();
+
+// WP30-05B-5 mount: scenario lab workspace, route #scenario-lab
+// under Planning. The existing POST /api/v1/scenarios/compare
+// route (markers verified on main) is the only computation path;
+// the shell mounts lazily on first entry and keeps that one mount
+// so entered assumptions survive navigation. No base field is
+// seeded by the shell: return/inflation/contribution start blank
+// and are required, and nothing is persisted (saved scenarios are
+// a later slice).
+let scenarioLabMounted = false;
+function renderScenarioLab() {
+    if (window.location.hash !== '#scenario-lab' || scenarioLabMounted) return;
+    const host = $('#scenario-lab-host');
+    if (!host) return;
+    mountScenarioLabWorkspace(host);
+    scenarioLabMounted = true;
+    const status = $('#scenario-lab-status');
+    if (status) status.textContent = 'Empty scenario form — no return or inflation prefilled, nothing saved';
+}
+window.addEventListener('hashchange', renderScenarioLab);
+renderScenarioLab();
+
 
 
 
