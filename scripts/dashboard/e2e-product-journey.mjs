@@ -628,6 +628,44 @@ try {
         });
         await source.locator('button').click();
         await source.getByText(/Owner upload.*fresh/).waitFor({ timeout: 5000 });
+        tracker.step('2Y. automation timer wiring');
+        // 2Y. WP30-17B: hourly allowlist timer surface in the
+        // review desk — running state, next tick (start + 1h, no
+        // start-up burst), missed/refused/dead-letter lines,
+        // persisted pause/resume, manual tick retained. Timer
+        // cadence itself is proven by fake-clock package tests,
+        // never by waiting an hour here.
+        await desk.locator('#review-jobs').click();
+        await desk.locator('#review-result').getByText(/Automation timer running \/ every 3600s/)
+            .waitFor({ timeout: 5000 });
+        await desk.locator('#review-result').getByText(/snapshot prompt-only, no automatic capture/)
+            .waitFor({ timeout: 5000 });
+        await desk.locator('#review-result').getByText(/Last timer tick: none yet \/ next timer tick:/)
+            .waitFor({ timeout: 5000 });
+        await desk.locator('#review-result').getByText('Missed while off or paused: none reported.')
+            .waitFor({ timeout: 5000 });
+        await desk.locator('#review-result').getByText('Dead-letter runs: none.')
+            .waitFor({ timeout: 5000 });
+        await desk.getByText('Pause timer', { exact: true }).click();
+        await desk.locator('#review-result').getByText(/Timer paused\. The pause persists across restart\./)
+            .waitFor({ timeout: 5000 });
+        await desk.getByText('Resume timer', { exact: true }).click();
+        await desk.locator('#review-result').getByText(/Timer resumed\. First tick 1h after resume/)
+            .waitFor({ timeout: 5000 });
+        await desk.getByText('Run manual tick now', { exact: true }).click();
+        await desk.locator('#review-result').getByText(/Manual tick complete: 0 executed/)
+            .waitFor({ timeout: 5000 });
+        for (const width of [375, 320]) {
+            await desk.setViewportSize({ width, height: 800 });
+            assert.equal(await desk.locator('#review-desk').evaluate(node =>
+                node.scrollWidth <= node.clientWidth + 1), true,
+                'review desk timer surface does not overflow at ' + width + 'px');
+            assert.equal(await desk.getByRole('button', { name: 'Menu', exact: true }).count(), 1,
+                'exactly one Menu toggle at ' + width + 'px');
+        }
+        await desk.setViewportSize({ width: 375, height: 800 });
+        assertNoPageErrors(pageErrors, 'automation timer wiring');
+
         // Exercise the pause UI with a synthetic job, without scheduling work.
         let paused = false;
         await desk.route('**/api/v1/automation/jobs', route => route.fulfill({ json: {
