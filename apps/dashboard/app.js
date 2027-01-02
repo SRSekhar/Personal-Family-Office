@@ -49,6 +49,8 @@ import { mountGoalEarmarkingWorkspace } from './goal-earmarking-workspace.js';
 import { mountScenarioLabWorkspace } from './scenario-lab-workspace.js';
 import { mountSmallcasePpfNpsWorkspace } from './smallcase-ppf-nps-workspace.js';
 import { SMALLCASE_PPF_NPS_STORAGE_NAMESPACE, emptySmallcasePpfNpsRecords, validateSmallcasePpfNpsRecords } from './smallcase-ppf-nps.js';
+import { mountCoverageGapWorkspace } from './coverage-gap-workspace.js';
+import { COVERAGE_GAP_INPUTS_STORAGE_NAMESPACE, readCoverageGapInputs, validateCoverageGapInputs } from './coverage-gap.js';
 import { filterFinancialRecords } from './record-filter.js';
 import { sortFinancialRecords } from './record-sort.js';
 import { CrossTabDivergenceError, RESTORE_IN_PROGRESS_STORAGE_KEY, assertCollectionUnchanged, assertRecordFormUnchanged, captureRecordFormBaseline, clearRestoreMarker, findStoredCollectionRecord, noteCollectionBaseline, persistJson, readJsonArray, readRestoreMarker, restoreStorageSnapshot, writeCollectionGuarded, writeRestoreMarker } from './storage.js';
@@ -2668,6 +2670,13 @@ function readOptionalBackupCollections() {
         collections.smallcasePpfNpsRecords = validateSmallcasePpfNpsRecords(
             sharedWorkspaceSnapshot().read(SMALLCASE_PPF_NPS_STORAGE_NAMESPACE));
     }
+    // Phase 2 shell wiring: coverageGapInputs joins the payload as an
+    // optional, absent-preserved collection. Present-but-corrupt
+    // storage throws, pausing save/export instead of dropping it.
+    if (localStorage.getItem(COVERAGE_GAP_INPUTS_STORAGE_NAMESPACE) !== null) {
+        collections.coverageGapInputs = validateCoverageGapInputs(
+            sharedWorkspaceSnapshot().read(COVERAGE_GAP_INPUTS_STORAGE_NAMESPACE));
+    }
     return collections;
 }
 
@@ -2722,6 +2731,10 @@ function persistOptionalBackupCollections(backup) {
     if (backup.includesSmallcasePpfNpsRecords) {
         writeCollectionGuarded(localStorage, SMALLCASE_PPF_NPS_STORAGE_NAMESPACE,
             JSON.stringify(validateSmallcasePpfNpsRecords(backup.smallcasePpfNpsRecords)), 'Smallcase PPF/NPS records');
+    }
+    if (backup.includesCoverageGapInputs) {
+        writeCollectionGuarded(localStorage, COVERAGE_GAP_INPUTS_STORAGE_NAMESPACE,
+            JSON.stringify(validateCoverageGapInputs(backup.coverageGapInputs)), 'Coverage-gap inputs');
     }
 }
 
@@ -3287,7 +3300,7 @@ function updateDatabaseAutoSaveButton() {
 
 // Unreadable browser values count as existing data: recovery must never assume they are disposable.
 function hasBrowserWorkspaceData() {
-    const keys = [STORAGE_KEY, GOALS_STORAGE_KEY, CASH_FLOW_STORAGE_KEY, CASH_FLOW_BUDGETS_STORAGE_KEY, HISTORICAL_STORAGE_KEY, ...Object.values(INVESTMENT_STORAGE_KEYS), ...Object.values(INVESTMENT_CASH_STORAGE_KEYS), INVESTMENT_ALLOCATION_STORAGE_KEY, INVESTMENT_CONCENTRATION_STORAGE_KEY, INVESTMENT_EXPOSURE_STORAGE_KEY, INVESTMENT_EXPOSURE_POLICY_STORAGE_KEY, INVESTMENT_DRAWDOWN_SNAPSHOT_STORAGE_KEY, INVESTMENT_DRAWDOWN_CALENDAR_STORAGE_KEY, INVESTMENT_STATEMENT_EVIDENCE_STORAGE_KEY, FAMILY_REGISTRY_STORAGE_KEY, LEDGER_IMPORT_TEMPLATES_STORAGE_KEY, LEDGER_PENDING_REVIEW_STORAGE_KEY, LEDGER_RECONCILIATION_HISTORY_STORAGE_KEY, INVESTMENT_CORPORATE_ACTIONS_STORAGE_KEY, ACCOUNT_LINKS_STORAGE_KEY, LEDGER_CORRECTION_PROPOSALS_STORAGE_NAMESPACE, LEDGER_RECONCILIATION_FINDINGS_STORAGE_NAMESPACE, INVESTMENT_LEDGER_IMPORT_OUTCOMES_STORAGE_KEY, INVESTMENT_LEDGER_IMPORT_SESSIONS_STORAGE_KEY, LEDGER_RECONCILIATION_RUNS_STORAGE_NAMESPACE, ACCOUNT_CONNECTIONS_STORAGE_NAMESPACE, ACCOUNT_SYNC_HISTORY_STORAGE_NAMESPACE, IMPORT_HISTORY_KEY, LEDGER_FINDING_EVIDENCE_STORAGE_NAMESPACE, INSURANCE_POLICIES_STORAGE_NAMESPACE, ESTATE_NOMINATIONS_STORAGE_NAMESPACE, FAMILY_OBLIGATIONS_STORAGE_NAMESPACE, ILLIQUID_ASSETS_STORAGE_NAMESPACE, INSTRUMENT_CLASSIFICATIONS_STORAGE_NAMESPACE, CONSOLIDATED_FAMILY_WEALTH_STORAGE_NAMESPACE, AI_RESEARCH_RECORDS_STORAGE_NAMESPACE, AI_PROVIDER_SELECTION_KEY, MARKET_INTELLIGENCE_LAB_NAMESPACE, FIRE_SIMULATION_RECORDS_STORAGE_NAMESPACE, RESTORE_DRILL_RECORD_STORAGE_NAMESPACE, SMALLCASE_PPF_NPS_STORAGE_NAMESPACE];
+    const keys = [STORAGE_KEY, GOALS_STORAGE_KEY, CASH_FLOW_STORAGE_KEY, CASH_FLOW_BUDGETS_STORAGE_KEY, HISTORICAL_STORAGE_KEY, ...Object.values(INVESTMENT_STORAGE_KEYS), ...Object.values(INVESTMENT_CASH_STORAGE_KEYS), INVESTMENT_ALLOCATION_STORAGE_KEY, INVESTMENT_CONCENTRATION_STORAGE_KEY, INVESTMENT_EXPOSURE_STORAGE_KEY, INVESTMENT_EXPOSURE_POLICY_STORAGE_KEY, INVESTMENT_DRAWDOWN_SNAPSHOT_STORAGE_KEY, INVESTMENT_DRAWDOWN_CALENDAR_STORAGE_KEY, INVESTMENT_STATEMENT_EVIDENCE_STORAGE_KEY, FAMILY_REGISTRY_STORAGE_KEY, LEDGER_IMPORT_TEMPLATES_STORAGE_KEY, LEDGER_PENDING_REVIEW_STORAGE_KEY, LEDGER_RECONCILIATION_HISTORY_STORAGE_KEY, INVESTMENT_CORPORATE_ACTIONS_STORAGE_KEY, ACCOUNT_LINKS_STORAGE_KEY, LEDGER_CORRECTION_PROPOSALS_STORAGE_NAMESPACE, LEDGER_RECONCILIATION_FINDINGS_STORAGE_NAMESPACE, INVESTMENT_LEDGER_IMPORT_OUTCOMES_STORAGE_KEY, INVESTMENT_LEDGER_IMPORT_SESSIONS_STORAGE_KEY, LEDGER_RECONCILIATION_RUNS_STORAGE_NAMESPACE, ACCOUNT_CONNECTIONS_STORAGE_NAMESPACE, ACCOUNT_SYNC_HISTORY_STORAGE_NAMESPACE, IMPORT_HISTORY_KEY, LEDGER_FINDING_EVIDENCE_STORAGE_NAMESPACE, INSURANCE_POLICIES_STORAGE_NAMESPACE, ESTATE_NOMINATIONS_STORAGE_NAMESPACE, FAMILY_OBLIGATIONS_STORAGE_NAMESPACE, ILLIQUID_ASSETS_STORAGE_NAMESPACE, INSTRUMENT_CLASSIFICATIONS_STORAGE_NAMESPACE, CONSOLIDATED_FAMILY_WEALTH_STORAGE_NAMESPACE, AI_RESEARCH_RECORDS_STORAGE_NAMESPACE, AI_PROVIDER_SELECTION_KEY, MARKET_INTELLIGENCE_LAB_NAMESPACE, FIRE_SIMULATION_RECORDS_STORAGE_NAMESPACE, RESTORE_DRILL_RECORD_STORAGE_NAMESPACE, SMALLCASE_PPF_NPS_STORAGE_NAMESPACE, COVERAGE_GAP_INPUTS_STORAGE_NAMESPACE];
     const absent = Symbol('absent-storage-value');
     try {
         return keys.some((key) => {
@@ -3742,7 +3755,7 @@ function buildServerRestorePayload(backup, validatedRecords, parsed) {
         ledgerReconciliationFindings: backup.ledgerReconciliationFindings,
         investmentLedgerImportOutcomes: backup.investmentLedgerImportOutcomes,
     };
-    for (const key of ['investmentLedgerImportSessions', 'ledgerReconciliationRuns', 'ledgerFindingEvidence', 'accountConnections', 'accountSyncHistory', 'dashboardImportHistory', 'insurancePolicies', 'estateNominations', 'familyObligations', 'illiquidAssets', 'instrumentClassifications', 'consolidatedFamilyWealthRecords', 'aiResearchRecords', 'aiProviderSelection', 'marketIntelligenceRecords', 'fireSimulationRecords', 'restoreDrillRecord', 'smallcasePpfNpsRecords', 'excludedCollections']) {
+    for (const key of ['investmentLedgerImportSessions', 'ledgerReconciliationRuns', 'ledgerFindingEvidence', 'accountConnections', 'accountSyncHistory', 'dashboardImportHistory', 'insurancePolicies', 'estateNominations', 'familyObligations', 'illiquidAssets', 'instrumentClassifications', 'consolidatedFamilyWealthRecords', 'aiResearchRecords', 'aiProviderSelection', 'marketIntelligenceRecords', 'fireSimulationRecords', 'restoreDrillRecord', 'smallcasePpfNpsRecords', 'coverageGapInputs', 'excludedCollections']) {
         if (backup[key] !== undefined) payload[key] = backup[key];
     }
     return payload;
@@ -3833,6 +3846,7 @@ function prevalidateBrowserRestoreWrites(backup, validatedRecords) {
         'illiquidAssets', 'instrumentClassifications', 'aiProviderSelection']) {
         if (backup[key] !== undefined) JSON.stringify(backup[key]);
     }
+    if (backup.includesCoverageGapInputs) validateCoverageGapInputs(backup.coverageGapInputs);
     if (backup.includesInstrumentClassifications) {
         validateInstrumentClassifications(backup.instrumentClassifications,
             { instruments: effectiveLedger.investmentInstruments });
@@ -4088,6 +4102,7 @@ async function adoptServerPreservedCollections(backup, serverRestoreUpdatedAt) {
         fireSimulationRecords: 'includesFireSimulationRecords',
         restoreDrillRecord: 'includesRestoreDrillRecord',
         smallcasePpfNpsRecords: 'includesSmallcasePpfNpsRecords',
+        coverageGapInputs: 'includesCoverageGapInputs',
     };
     for (const [key, flag] of Object.entries(flagByKey)) {
         if (!backup[flag] && serverPayload[key] !== undefined) {
@@ -4146,6 +4161,7 @@ function restoreGuardedKeys() {
         AI_PROVIDER_SELECTION_KEY, MARKET_INTELLIGENCE_LAB_NAMESPACE,
         FIRE_SIMULATION_RECORDS_STORAGE_NAMESPACE, RESTORE_DRILL_RECORD_STORAGE_NAMESPACE,
         SMALLCASE_PPF_NPS_STORAGE_NAMESPACE,
+        COVERAGE_GAP_INPUTS_STORAGE_NAMESPACE,
     ];
 }
 
@@ -4620,7 +4636,8 @@ function importData(file, options = {}) {
                     ...(backup.includesMarketIntelligenceRecords ? [MARKET_INTELLIGENCE_LAB_NAMESPACE] : []),
                     ...(backup.includesFireSimulationRecords ? [FIRE_SIMULATION_RECORDS_STORAGE_NAMESPACE] : []),
                     ...(backup.includesRestoreDrillRecord ? [RESTORE_DRILL_RECORD_STORAGE_NAMESPACE] : []),
-                    ...(backup.includesSmallcasePpfNpsRecords ? [SMALLCASE_PPF_NPS_STORAGE_NAMESPACE] : [])];
+                    ...(backup.includesSmallcasePpfNpsRecords ? [SMALLCASE_PPF_NPS_STORAGE_NAMESPACE] : []),
+                    ...(backup.includesCoverageGapInputs ? [COVERAGE_GAP_INPUTS_STORAGE_NAMESPACE] : [])];
                 try {
                     previousValues = storageKeys.map((key) => [key, localStorage.getItem(key)]);
                     prevalidateBrowserRestoreWrites(backup, validatedRecords);
@@ -5593,6 +5610,77 @@ window.addEventListener('pfo:workspace-updated', () => {
     renderSmallcasePpfNps();
 });
 renderSmallcasePpfNps();
+
+// WP30-12C shell wiring: coverage-gap workspace, route
+// #coverage-gap under Protection & reports. coverageGapInputs
+// plumbing: saved owner inputs are read from the optional-
+// collection mirror (blank stays missing, explicit zero stays
+// zero), recorded insurance policies come from the obligations
+// register, and earmark options are recorded manual holdings
+// echoed with basis/as-of. Selecting an asset is analyzer input
+// only: it mutates nothing and creates no goal earmark. Saved
+// inputs persist through onSaveInputs (guarded write) and join
+// backup/restore as the optional coverageGapInputs collection.
+let coverageGapMounted = false;
+function renderCoverageGap() {
+    if (window.location.hash !== '#coverage-gap' || coverageGapMounted) return;
+    const host = $('#coverage-gap-host');
+    if (!host) return;
+    const status = $('#coverage-gap-status');
+    let inputs;
+    try {
+        inputs = readCoverageGapInputs(localStorage);
+    } catch (error) {
+        host.replaceChildren();
+        const message = document.createElement('p');
+        message.className = 'form-note';
+        message.textContent = 'Cannot compute — the saved coverage-gap inputs could not be validated ('
+            + (error instanceof Error ? error.message : String(error))
+            + '), so nothing is shown rather than guessed. The stored inputs were left untouched.';
+        host.append(message);
+        if (status) status.textContent = 'Saved inputs invalid — left untouched';
+        coverageGapMounted = true;
+        return;
+    }
+    const insurancePolicies = readRegisterCollection(
+        localStorage, INSURANCE_POLICIES_STORAGE_NAMESPACE, validateInsurancePolicies) ?? [];
+    const assetOptions = readFamilyRegistryCollections().familyManualHoldings.map((holding) => ({
+        id: holding.id,
+        label: holding.description,
+        valuePaise: holding.valueMinorUnits,
+        basis: holding.valuationBasis,
+        asOf: holding.asOf,
+    }));
+    mountCoverageGapWorkspace(host, {
+        inputs,
+        insurancePolicies,
+        assetOptions,
+        onSaveInputs: (next) => {
+            try {
+                writeCollectionGuarded(localStorage, COVERAGE_GAP_INPUTS_STORAGE_NAMESPACE,
+                    JSON.stringify(validateCoverageGapInputs(next)), 'Coverage-gap inputs');
+                if (status) status.textContent = 'Coverage-gap inputs saved as entered';
+            } catch (error) {
+                if (status) {
+                    status.textContent = 'Coverage-gap inputs could not be saved: '
+                        + (error instanceof Error ? error.message : String(error));
+                }
+            }
+        },
+    });
+    coverageGapMounted = true;
+    if (status) {
+        status.textContent = insurancePolicies.length
+            + ' recorded policy(ies) — arithmetic only, no adequacy verdict';
+    }
+}
+window.addEventListener('hashchange', renderCoverageGap);
+window.addEventListener('pfo:workspace-updated', () => {
+    coverageGapMounted = false;
+    renderCoverageGap();
+});
+renderCoverageGap();
+
 
 
 
