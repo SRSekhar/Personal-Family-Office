@@ -7,6 +7,7 @@ import {
     createPrintReportPackManifest,
     renderPrintReportPackHtml,
 } from '../src/PrintReportPack.js';
+import * as reportsIndex from '../src/index.js';
 import {
     PROTECTION_PRINT_SECTION_ID,
     buildProtectionCoveragePrintSection,
@@ -283,5 +284,35 @@ describe('buildProtectionCoveragePrintSection', () => {
         expect(Object.keys(section)).not.toEqual(
             expect.arrayContaining(['recommendation', 'rank', 'verdict']),
         );
+    });
+
+    it('deriveProtectionPrintDataLabel refuses malformed results with a named error', () => {
+        for (const malformed of [
+            null,
+            undefined,
+            'result',
+            {},
+            { needsLines: [], policies: [] },
+            { needsLines: [null], policies: [], earmarkedAssets: [] },
+            { needsLines: [{ origin: 42 }], policies: [], earmarkedAssets: [] },
+        ]) {
+            let thrown: unknown;
+            try {
+                deriveProtectionPrintDataLabel(malformed as never);
+            } catch (error) {
+                thrown = error;
+            }
+            expect(thrown).toBeInstanceOf(RangeError);
+            expect(thrown).not.toBeInstanceOf(TypeError);
+            expect((thrown as Error).message).toMatch(/^deriveProtectionPrintDataLabel: result/);
+        }
+    });
+
+    it('the raw section renderer is not exported from the package index', () => {
+        // Only buildProtectionCoveragePrintSection (which runs the
+        // analyzer itself) is public; no caller can render a
+        // fabricated result through the package surface.
+        expect('renderProtectionCoverageHtml' in reportsIndex).toBe(false);
+        expect(typeof reportsIndex.buildProtectionCoveragePrintSection).toBe('function');
     });
 });

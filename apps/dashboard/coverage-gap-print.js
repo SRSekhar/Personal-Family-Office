@@ -55,11 +55,34 @@ const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
  * are owner-entered (`manual`), so the label is never `verified`.
  */
 export function deriveProtectionPrintDataLabel(result) {
-    const origins = [
-        ...result.needsLines.map((line) => line.origin),
-        ...result.policies.map((policy) => policy.origin),
-        ...result.earmarkedAssets.map((asset) => asset.origin),
-    ];
+    // A malformed result must fail with a named error naming the
+    // broken field, never a bare TypeError from dereferencing a
+    // missing array/entry. Mirrors the reports-package guard.
+    if (!result || typeof result !== 'object' || Array.isArray(result)) {
+        throw new Error(
+            'deriveProtectionPrintDataLabel: result must be a coverage-gap analysis result object.',
+        );
+    }
+    const origins = [];
+    for (const field of ['needsLines', 'policies', 'earmarkedAssets']) {
+        const entries = result[field];
+        if (!Array.isArray(entries)) {
+            throw new Error(`deriveProtectionPrintDataLabel: result.${field} must be an array.`);
+        }
+        for (const entry of entries) {
+            if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+                throw new Error(
+                    `deriveProtectionPrintDataLabel: result.${field} entries must be objects.`,
+                );
+            }
+            if (entry.origin !== null && typeof entry.origin !== 'string') {
+                throw new Error(
+                    `deriveProtectionPrintDataLabel: result.${field} entry origin must be a string or null.`,
+                );
+            }
+            origins.push(entry.origin);
+        }
+    }
     const has = (origin) => origins.includes(origin);
     if (has('demo') && has('fixture')) return 'mixed';
     if (has('demo')) return 'demo';

@@ -262,10 +262,15 @@ export function mountCoverageGapWorkspace(root, options = {}) {
     root.innerHTML = renderCoverageGapWorkspaceHtml(options);
     const form = root.querySelector('[data-coverage-gap-form]');
     if (!form) return;
-    // The print pack always reflects the latest analysed result; a
-    // re-analysis invalidates any previously generated pack so a
-    // stale preview can never be printed as current.
+    // The print pack always reflects the latest analysed result.
+    // ANY form input (needs lines, health target, earmark picks,
+    // household label) and any re-analysis invalidate a previously
+    // generated pack, so a stale preview can never be printed as
+    // current. A generation token additionally supersedes an
+    // in-flight generate: its late response is discarded when the
+    // inputs moved on while it was pending.
     let currentResult = null;
+    let packGeneration = 0;
     try {
         currentResult = analyzeCoverageGapForWorkspace({
             inputs: options.inputs ?? emptyCoverageGapInputs(),
@@ -280,6 +285,7 @@ export function mountCoverageGapWorkspace(root, options = {}) {
     const printPreview = root.querySelector('[data-coverage-gap-print-preview]');
     const printButton = root.querySelector('[data-coverage-gap-print-print]');
     const invalidatePack = (message) => {
+        packGeneration += 1;
         generatedPackHtml = null;
         if (printPreview) {
             printPreview.srcdoc = '';
@@ -288,11 +294,29 @@ export function mountCoverageGapWorkspace(root, options = {}) {
         if (printButton) printButton.disabled = true;
         if (printStatus && message) printStatus.textContent = message;
     };
+    const onFormInput = () => {
+        invalidatePack('Inputs changed; generate the print pack again for the current result.');
+    };
+    form.addEventListener('input', onFormInput);
+    form.addEventListener('change', onFormInput);
+    const householdLabelInput = root.querySelector(
+        'input[name="protectionPrintHouseholdLabel"]',
+    );
+    if (householdLabelInput) householdLabelInput.addEventListener('input', onFormInput);
     const generateButton = root.querySelector('[data-coverage-gap-print-generate]');
     if (generateButton) {
         generateButton.addEventListener('click', async () => {
+            // Capture the generation and result this request is for;
+            // if either is superseded while the request is in
+            // flight, the late response (or error) is discarded and
+            // the invalidation message stands.
+            packGeneration += 1;
+            const generation = packGeneration;
+            const capturedResult = currentResult;
+            const superseded = () =>
+                generation !== packGeneration || capturedResult !== currentResult;
             try {
-                if (currentResult === null) {
+                if (capturedResult === null) {
                     throw new Error(
                         'Analyse the coverage gap first; there is no result to print yet.',
                     );
@@ -300,8 +324,8 @@ export function mountCoverageGapWorkspace(root, options = {}) {
                 const householdLabel =
                     root.querySelector('input[name="protectionPrintHouseholdLabel"]')?.value ?? '';
                 const request = buildProtectionPrintPackRequest({
-                    result: currentResult,
-                    sectionHtml: renderCoverageGapResultHtml(currentResult),
+                    result: capturedResult,
+                    sectionHtml: renderCoverageGapResultHtml(capturedResult),
                     householdLabel,
                     asOfDate: todayIstDate(),
                 });
@@ -309,6 +333,7 @@ export function mountCoverageGapWorkspace(root, options = {}) {
                     request,
                     options.fetchImpl ?? fetch,
                 );
+                if (superseded()) return;
                 generatedPackHtml = pack.html;
                 if (printPreview) {
                     // Preview is the literal generated pack document,
@@ -323,6 +348,7 @@ export function mountCoverageGapWorkspace(root, options = {}) {
                         'Preview below is exactly what prints.';
                 }
             } catch (error) {
+                if (superseded()) return;
                 invalidatePack(
                     error instanceof Error
                         ? error.message
@@ -376,6 +402,9 @@ export function mountCoverageGapWorkspace(root, options = {}) {
             if (output) output.textContent = 'Coverage gap analysed from the inputs shown.';
             if (typeof options.onSaveInputs === 'function') options.onSaveInputs(inputs);
         } catch (error) {
+            // A failed re-analysis means the form no longer matches
+            // the analysed result; any generated pack is stale.
+            invalidatePack('Inputs changed; generate the print pack again for the current result.');
             if (output) {
                 output.textContent = error instanceof Error
                     ? error.message : 'The coverage gap could not be analysed.';

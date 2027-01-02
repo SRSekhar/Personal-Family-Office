@@ -11,6 +11,7 @@ import {
     todayIstDate,
 } from './coverage-gap-print.js';
 import {
+    mountCoverageGapWorkspace,
     renderCoverageGapPrintPanelHtml,
     renderCoverageGapResultHtml,
     renderCoverageGapWorkspaceHtml,
@@ -203,5 +204,218 @@ describe('protection print pack request (N5, generate-on-demand)', () => {
         });
         expect(workspace).toContain('data-coverage-gap-print');
         expect(workspace).toContain('data-coverage-gap-print-preview');
+    });
+});
+describe('protection print renderer parity + malformed-result guard (PR #721 review)', () => {
+    const figures = (html) => (html.match(/-?₹[\d,]+\.\d{2}/g) ?? []).sort();
+    const missingLabels = (html) =>
+        [...html.matchAll(/cannot compute — missing ([^<]+)/g)].map((m) => m[1].trim()).sort();
+
+    function parityFor(scenarioInputs, scenarioPolicies, scenarioAssets) {
+        const result = analyzeCoverageGapForWorkspace({
+            inputs: scenarioInputs,
+            insurancePolicies: scenarioPolicies,
+            assetOptions: scenarioAssets,
+        });
+        const request = buildProtectionPrintPackRequest({
+            result,
+            sectionHtml: renderCoverageGapResultHtml(result),
+            householdLabel: 'Example household',
+            asOfDate: '2027-01-02',
+        });
+        const reportsSection = buildProtectionCoveragePrintSection({
+            coverageGapInput: buildCoverageGapInput({
+                inputs: scenarioInputs,
+                insurancePolicies: scenarioPolicies,
+                assetOptions: scenarioAssets,
+            }),
+        });
+        // Figure-for-figure: the dashboard first-party renderer and
+        // the reports section builder must print identical figures
+        // (same multiset) and name the same missing inputs.
+        expect(figures(request.sections[0].html)).toEqual(figures(reportsSection.html));
+        expect(missingLabels(request.sections[0].html)).toEqual(missingLabels(reportsSection.html));
+        expect(request.sections[0].dataLabel).toBe(reportsSection.dataLabel);
+    }
+
+    it('dashboard and reports renderers agree figure-for-figure', () => {
+        parityFor(inputs, insurancePolicies, assetOptions);
+        // Blank needs line + no health target: cannot-compute path.
+        parityFor(
+            {
+                ...inputs,
+                needs: { ...inputs.needs, finalExpensesPaise: null },
+                ownerHealthTargetPaise: null,
+            },
+            insurancePolicies,
+            assetOptions,
+        );
+        // Explicit-zero needs: arithmetic surplus path.
+        parityFor(
+            {
+                needs: {
+                    incomeReplacementAnnualPaise: 0,
+                    incomeReplacementYears: 0,
+                    outstandingLiabilitiesPaise: 0,
+                    goalEducationProvisionsPaise: 0,
+                    finalExpensesPaise: 0,
+                },
+                ownerHealthTargetPaise: 0,
+                earmarkedAssetIds: [],
+            },
+            insurancePolicies,
+            assetOptions,
+        );
+        // Earmarked asset with no recorded value.
+        parityFor(
+            inputs,
+            insurancePolicies,
+            assetOptions.map((asset) => ({ ...asset, valuePaise: null })),
+        );
+    });
+
+    it('deriveProtectionPrintDataLabel refuses malformed results with a named error', () => {
+        for (const malformed of [
+            null,
+            undefined,
+            'result',
+            {},
+            { needsLines: [], policies: [] },
+            { needsLines: [null], policies: [], earmarkedAssets: [] },
+            { needsLines: [{ origin: 42 }], policies: [], earmarkedAssets: [] },
+        ]) {
+            let thrown;
+            try {
+                deriveProtectionPrintDataLabel(malformed);
+            } catch (error) {
+                thrown = error;
+            }
+            expect(thrown).toBeInstanceOf(Error);
+            expect(thrown).not.toBeInstanceOf(TypeError);
+            expect(thrown.message).toMatch(/^deriveProtectionPrintDataLabel: result/);
+        }
+    });
+});
+
+describe('mounted print panel stale-pack invalidation (PR #721 review)', () => {
+    function stubElement() {
+        return {
+            listeners: {},
+            disabled: false,
+            hidden: false,
+            srcdoc: '',
+            textContent: '',
+            value: '',
+            addEventListener(type, handler) {
+                (this.listeners[type] ??= []).push(handler);
+            },
+            dispatch(type, event = {}) {
+                for (const handler of this.listeners[type] ?? []) handler(event);
+            },
+            querySelector: () => null,
+            querySelectorAll: () => [],
+            elements: {},
+        };
+    }
+
+    function mountWith(fetchImpl) {
+        const form = stubElement();
+        const output = stubElement();
+        form.querySelector = (selector) =>
+            selector === '[data-coverage-gap-output]' ? output : null;
+        const elements = {
+            '[data-coverage-gap-form]': form,
+            '[data-coverage-gap-print-status]': stubElement(),
+            '[data-coverage-gap-print-preview]': stubElement(),
+            '[data-coverage-gap-print-print]': stubElement(),
+            '[data-coverage-gap-print-generate]': stubElement(),
+            '[data-coverage-gap-result]': stubElement(),
+            'input[name="protectionPrintHouseholdLabel"]': stubElement(),
+        };
+        elements['input[name="protectionPrintHouseholdLabel"]'].value = 'Example household';
+        elements['[data-coverage-gap-print-preview]'].hidden = true;
+        elements['[data-coverage-gap-print-print]'].disabled = true;
+        const root = {
+            innerHTML: '',
+            querySelector: (selector) => elements[selector] ?? null,
+        };
+        mountCoverageGapWorkspace(root, { inputs, insurancePolicies, assetOptions, fetchImpl });
+        return { form, elements };
+    }
+
+    const okFetch = async () => ({
+        ok: true,
+        status: 200,
+        json: async () => ({
+            manifest: { sectionCount: 2 },
+            html: '<!doctype html><html><body>pack</body></html>',
+            persisted: false,
+        }),
+    });
+    const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+    it('any form input invalidates a generated pack', async () => {
+        const { form, elements } = mountWith(okFetch);
+        const preview = elements['[data-coverage-gap-print-preview]'];
+        const printButton = elements['[data-coverage-gap-print-print]'];
+        const status = elements['[data-coverage-gap-print-status]'];
+        elements['[data-coverage-gap-print-generate]'].dispatch('click');
+        await flush();
+        expect(preview.hidden).toBe(false);
+        expect(preview.srcdoc).toContain('pack');
+        expect(printButton.disabled).toBe(false);
+
+        // Editing a needs field (no re-analysis yet) stales the pack.
+        form.dispatch('input');
+        expect(preview.hidden).toBe(true);
+        expect(preview.srcdoc).toBe('');
+        expect(printButton.disabled).toBe(true);
+        expect(status.textContent).toMatch(/Inputs changed/);
+
+        // Regenerate, then a checkbox change stales it again.
+        elements['[data-coverage-gap-print-generate]'].dispatch('click');
+        await flush();
+        expect(printButton.disabled).toBe(false);
+        form.dispatch('change');
+        expect(printButton.disabled).toBe(true);
+        expect(preview.hidden).toBe(true);
+
+        // Regenerate, then editing the household label stales it.
+        elements['[data-coverage-gap-print-generate]'].dispatch('click');
+        await flush();
+        expect(printButton.disabled).toBe(false);
+        elements['input[name="protectionPrintHouseholdLabel"]'].dispatch('input');
+        expect(printButton.disabled).toBe(true);
+        expect(preview.hidden).toBe(true);
+    });
+
+    it('a late generate response is discarded when inputs changed in flight', async () => {
+        let resolveFetch;
+        const pendingFetch = () =>
+            new Promise((resolve) => {
+                resolveFetch = () =>
+                    resolve({
+                        ok: true,
+                        status: 200,
+                        json: async () => ({
+                            manifest: { sectionCount: 2 },
+                            html: '<!doctype html><html><body>stale pack</body></html>',
+                            persisted: false,
+                        }),
+                    });
+            });
+        const { form, elements } = mountWith(pendingFetch);
+        const preview = elements['[data-coverage-gap-print-preview]'];
+        const printButton = elements['[data-coverage-gap-print-print]'];
+        const status = elements['[data-coverage-gap-print-status]'];
+        elements['[data-coverage-gap-print-generate]'].dispatch('click');
+        // Inputs move on while the request is pending.
+        form.dispatch('input');
+        resolveFetch();
+        await flush();
+        expect(preview.hidden).toBe(true);
+        expect(preview.srcdoc).toBe('');
+        expect(printButton.disabled).toBe(true);
+        expect(status.textContent).toMatch(/Inputs changed/);
     });
 });

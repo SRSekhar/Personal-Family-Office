@@ -88,11 +88,38 @@ const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
  *   derived recorded figures) → `mixed`.
  */
 export function deriveProtectionPrintDataLabel(result: CoverageGapResult): PrintReportDataLabel {
-    const origins: Array<string | null> = [
-        ...result.needsLines.map((line) => line.origin),
-        ...result.policies.map((policy) => policy.origin),
-        ...result.earmarkedAssets.map((asset) => asset.origin),
-    ];
+    // Runtime guard for untyped callers: a malformed result must fail
+    // with a named RangeError naming the broken field, never a bare
+    // TypeError from dereferencing a missing array/entry.
+    const raw: unknown = result;
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+        throw new RangeError(
+            'deriveProtectionPrintDataLabel: result must be a coverage-gap analysis result object.',
+        );
+    }
+    const origins: Array<string | null> = [];
+    for (const field of ['needsLines', 'policies', 'earmarkedAssets'] as const) {
+        const entries: unknown = (raw as Record<string, unknown>)[field];
+        if (!Array.isArray(entries)) {
+            throw new RangeError(
+                `deriveProtectionPrintDataLabel: result.${field} must be an array.`,
+            );
+        }
+        for (const entry of entries as unknown[]) {
+            if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
+                throw new RangeError(
+                    `deriveProtectionPrintDataLabel: result.${field} entries must be objects.`,
+                );
+            }
+            const origin: unknown = (entry as Record<string, unknown>)['origin'];
+            if (origin !== null && typeof origin !== 'string') {
+                throw new RangeError(
+                    `deriveProtectionPrintDataLabel: result.${field} entry origin must be a string or null.`,
+                );
+            }
+            origins.push(origin);
+        }
+    }
     const has = (origin: string): boolean => origins.includes(origin);
     if (has('demo') && has('fixture')) {
         return 'mixed';
@@ -156,11 +183,16 @@ export function buildProtectionCoveragePrintSection(
 /**
  * First-party section HTML for an analyzer result. Presentation
  * only: every figure is read from `result`, nothing is recomputed.
- * Exported for renderers that already hold a canonical result; new
- * callers should prefer {@link buildProtectionCoveragePrintSection},
- * which runs the analyzer itself.
+ * Deliberately NOT exported: the only supported entry point is
+ * {@link buildProtectionCoveragePrintSection}, which runs the
+ * analyzer itself, so no caller can render a fabricated result.
+ * The dashboard print path renders the same canonical result with
+ * its own first-party renderer (it cannot import this package at
+ * runtime); a figure-for-figure parity test in
+ * `apps/dashboard/coverage-gap-print.test.js` pins the two
+ * renderings to identical figures so they cannot drift silently.
  */
-export function renderProtectionCoverageHtml(result: CoverageGapResult, asOfDate?: string): string {
+function renderProtectionCoverageHtml(result: CoverageGapResult, asOfDate?: string): string {
     const needsRows = result.needsLines
         .map((line) => {
             const detail =

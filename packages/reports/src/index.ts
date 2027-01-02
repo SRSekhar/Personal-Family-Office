@@ -240,7 +240,6 @@ export {
     PROTECTION_PRINT_SOURCE_LABEL,
     buildProtectionCoveragePrintSection,
     deriveProtectionPrintDataLabel,
-    renderProtectionCoverageHtml,
 } from './ProtectionCoveragePrintSection.js';
 export type { ProtectionCoveragePrintSectionOptions } from './ProtectionCoveragePrintSection.js';
 

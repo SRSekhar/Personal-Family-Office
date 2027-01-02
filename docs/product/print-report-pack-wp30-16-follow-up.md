@@ -97,7 +97,13 @@ coverage-gap section now exists at both layers:
   (`apps/dashboard/coverage-gap-print.js`) posts the protection
   section to the existing `POST /api/v1/reports/print-pack` route,
   previews the literal generated document, and prints it by hand.
-  The response must state `persisted: false`.
+  The response must state `persisted: false`. Any form input
+  invalidates a generated pack, and a generate response that
+  arrives after the inputs changed is discarded, so a stale pack
+  can never be previewed or printed as current. The dashboard
+  renderer and the reports section builder are pinned
+  figure-for-figure by a parity test; the reports raw renderer is
+  not exported, so no caller can render a fabricated result.
 
 Still PARTIAL: other report sections are not wired into the
 dashboard print action yet and appear in the pack as an explicit
