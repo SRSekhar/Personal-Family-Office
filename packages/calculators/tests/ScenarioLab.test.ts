@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+    MAX_SCENARIO_LAB_BASE_EVENTS,
     MAX_SCENARIO_LAB_CHANGES_PER_SCENARIO,
+    MAX_SCENARIO_LAB_GENERATED_EVENTS_PER_SCENARIO,
     applyScenarioLabChanges,
     compareDebtVsInvesting,
     compareScenarioLabScenarios,
@@ -638,5 +640,84 @@ describe('compareScenarioLabScenarios', () => {
                 requestWith([unchanged, { id: 'many', name: 'Many', changes }]),
             ),
         ).toThrow(/at most 20 changes/);
+    });
+
+    it('caps generated events per scenario and base events, refusing unknown event fields', () => {
+        // Each 700-month interruption fits the 720-month horizon to
+        // age 95; together they would generate 1400 engine events.
+        expect(() =>
+            compareScenarioLabScenarios({
+                base: { ...base, lifeExpectancyAgeYears: 95 },
+                referenceScenarioId: 'reference',
+                scenarios: [
+                    unchanged,
+                    {
+                        id: 'interrupted',
+                        name: 'Interrupted twice',
+                        changes: [
+                            {
+                                kind: 'income-interruption',
+                                startMonth: 0,
+                                durationMonths: 700,
+                                monthlyShortfallPaise: 100,
+                            },
+                            {
+                                kind: 'income-interruption',
+                                startMonth: 0,
+                                durationMonths: 700,
+                                monthlyShortfallPaise: 100,
+                            },
+                        ],
+                    },
+                ],
+            }),
+        ).toThrow(
+            new RegExp(
+                `more than ${String(MAX_SCENARIO_LAB_GENERATED_EVENTS_PER_SCENARIO)} engine events`,
+            ),
+        );
+        const manyBaseEvents = Array.from(
+            { length: MAX_SCENARIO_LAB_BASE_EVENTS + 1 },
+            (_, index) => ({
+                id: `e${String(index)}`,
+                label: 'Event',
+                kind: 'one-off-outflow' as const,
+                startMonth: 1,
+                amountPaise: 100,
+            }),
+        );
+        expect(() =>
+            compareScenarioLabScenarios({
+                base: { ...base, events: manyBaseEvents },
+                referenceScenarioId: 'reference',
+                scenarios: [
+                    unchanged,
+                    { id: 'copy', name: 'Copy', changes: [{ kind: 'unchanged' }] },
+                ],
+            }),
+        ).toThrow(new RegExp(`at most ${String(MAX_SCENARIO_LAB_BASE_EVENTS)} base events`));
+        expect(() =>
+            compareScenarioLabScenarios({
+                base: {
+                    ...base,
+                    events: [
+                        {
+                            id: 'e1',
+                            label: 'Expense',
+                            kind: 'major-purchase',
+                            startMonth: 1,
+                            amountPaise: 100,
+                            // @ts-expect-error unknown event fields are refused at runtime
+                            surprise: true,
+                        },
+                    ],
+                },
+                referenceScenarioId: 'reference',
+                scenarios: [
+                    unchanged,
+                    { id: 'copy', name: 'Copy', changes: [{ kind: 'unchanged' }] },
+                ],
+            }),
+        ).toThrow(/unknown field "surprise"/);
     });
 });
