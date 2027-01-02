@@ -69,6 +69,26 @@ export const MAX_SCENARIO_LAB_SCENARIOS = 12;
 /** Cap on changes per scenario (bounds generated interruption events). */
 export const MAX_SCENARIO_LAB_CHANGES_PER_SCENARIO = 20;
 
+/**
+ * Cap on engine events generated from one scenario's changes (one
+ * `one-off-outflow` per interrupted month, one `major-purchase` per
+ * major expense). 1200 is the lifecycle engine's simulated-month cap,
+ * so a single interruption spanning the whole simulated horizon fits;
+ * overlapping interruptions whose combined generated events exceed it
+ * are refused rather than silently truncated (combine overlapping
+ * fixed-nominal shortfalls into fewer windows). This bounds the
+ * per-scenario work an API caller can request (§6.1 precondition).
+ */
+export const MAX_SCENARIO_LAB_GENERATED_EVENTS_PER_SCENARIO = 1200;
+
+/**
+ * Cap on caller-supplied base `events` (same simulated-month bound as
+ * generated events). Every caller-supplied array in the request is
+ * capped: scenarios, changes per scenario, base events and generated
+ * events.
+ */
+export const MAX_SCENARIO_LAB_BASE_EVENTS = 1200;
+
 /** Leave the base assumptions unchanged (the usual reference column). */
 export interface ScenarioLabUnchangedChange {
     readonly kind: 'unchanged';
@@ -294,6 +314,14 @@ const DISCLOSURES: readonly string[] = Object.freeze([
         'caller-supplied assumed return over the baseline payoff horizon, not a forecast.',
 ]);
 
+/**
+ * Exact base-input keys accepted by the scenario lab (and therefore by
+ * `POST /api/v1/scenarios/compare`). Coupling is deliberate and
+ * fail-closed: if `FireSimulationInput` gains a field, a request
+ * carrying it is refused as an unknown field until the field is listed
+ * here in the same change that teaches the lab its meaning — a new
+ * engine assumption must never be silently ignored by a comparison.
+ */
 const BASE_KEYS: ReadonlySet<string> = new Set([
     'asOfDate',
     'currentAgeYears',
@@ -404,6 +432,15 @@ function freezeInput(input: FireSimulationInput): FireSimulationInput {
     });
 }
 
+const EVENT_KEYS: ReadonlySet<string> = new Set([
+    'id',
+    'label',
+    'kind',
+    'startMonth',
+    'amountPaise',
+    'durationMonths',
+]);
+
 function validateBase(base: FireSimulationInput): FireSimulationInput {
     const candidate: unknown = base;
     if (!isRecord(candidate)) {
@@ -413,6 +450,22 @@ function validateBase(base: FireSimulationInput): FireSimulationInput {
     for (const field of BASE_KEYS) {
         if (field !== 'events') {
             requireField(candidate, field, 'base');
+        }
+    }
+    if (candidate['events'] !== undefined) {
+        if (!Array.isArray(candidate['events'])) {
+            throw new RangeError('base: events must be a list of engine events.');
+        }
+        if (candidate['events'].length > MAX_SCENARIO_LAB_BASE_EVENTS) {
+            throw new RangeError(
+                `base: at most ${String(MAX_SCENARIO_LAB_BASE_EVENTS)} base events are supported.`,
+            );
+        }
+        for (const event of candidate['events'] as unknown[]) {
+            if (!isRecord(event)) {
+                throw new RangeError('base: each event must be an object.');
+            }
+            assertOnlyKeys(event, EVENT_KEYS, 'base event');
         }
     }
     // Canonical validation (ages, paise, rates, events) stays in the engine.
@@ -519,6 +572,16 @@ function deriveInput(base: FireSimulationInput, scenario: ScenarioLabScenario): 
     const eventWindows: Array<{ label: string; startMonth: number; endMonth: number }> = [];
     let expenseIndex = 0;
     let interruptionIndex = 0;
+    const assertGeneratedEventCapacity = (additional: number): void => {
+        if (addedEvents.length + additional > MAX_SCENARIO_LAB_GENERATED_EVENTS_PER_SCENARIO) {
+            throw new RangeError(
+                `${what}: changes would generate more than ` +
+                    `${String(MAX_SCENARIO_LAB_GENERATED_EVENTS_PER_SCENARIO)} engine events; ` +
+                    'combine overlapping interruptions into fewer windows. The comparison ' +
+                    'is refused rather than silently truncated.',
+            );
+        }
+    };
 
     for (const change of scenario.changes) {
         const raw = change as unknown as Record<string, unknown>;
@@ -596,6 +659,7 @@ function deriveInput(base: FireSimulationInput, scenario: ScenarioLabScenario): 
                             'would never apply and is refused rather than silently dropped.',
                     );
                 }
+                assertGeneratedEventCapacity(1);
                 expenseIndex += 1;
                 addedEvents.push({
                     id: `${scenario.id}:major-expense:${String(expenseIndex)}`,
@@ -639,6 +703,7 @@ function deriveInput(base: FireSimulationInput, scenario: ScenarioLabScenario): 
                             'refused rather than silently truncated.',
                     );
                 }
+                assertGeneratedEventCapacity(durationMonths);
                 interruptionIndex += 1;
                 for (let offset = 0; offset < durationMonths; offset += 1) {
                     addedEvents.push({
@@ -714,15 +779,24 @@ function summarize(result: FireSimulationResult): ScenarioLabFireSummary {
     assertSafePaise(totalEventNetPaise, 'cashflow totals');
     return {
         targetAgeYears: result.assumptions.targetAgeYears,
-        openingBalancePaise: result.openingBalancePaise,
-        netWorthPaise: result.netWorthPaise,
-        balanceAtTargetAgePaise: result.balanceAtTargetAgePaise,
-        targetCorpusAtTargetAgePaise: result.targetCorpusAtTargetAgePaise,
+        openingBalancePaise: assertSafePaise(result.openingBalancePaise, 'opening balance'),
+        netWorthPaise: assertSafePaise(result.netWorthPaise, 'net worth'),
+        balanceAtTargetAgePaise: assertSafePaise(
+            result.balanceAtTargetAgePaise,
+            'balance at target age',
+        ),
+        targetCorpusAtTargetAgePaise: assertSafePaise(
+            result.targetCorpusAtTargetAgePaise,
+            'target corpus at target age',
+        ),
         surplusOrShortfallAtTargetAgePaise: assertSafePaise(
             result.balanceAtTargetAgePaise - result.targetCorpusAtTargetAgePaise,
             'surplus/shortfall at target age',
         ),
-        balanceAtLifeExpectancyPaise: result.balanceAtLifeExpectancyPaise,
+        balanceAtLifeExpectancyPaise: assertSafePaise(
+            result.balanceAtLifeExpectancyPaise,
+            'ending balance',
+        ),
         simulatedToAgeYears: result.simulationEndAgeYears,
         lifeExpectancyAgeYears: result.assumptions.lifeExpectancyAgeYears,
         monthsToFinancialIndependence: result.monthsToFinancialIndependence,
@@ -731,8 +805,14 @@ function summarize(result: FireSimulationResult): ScenarioLabFireSummary {
         reachedByTargetAge: result.reachedByTargetAge,
         depletionAgeYears: result.depletionAgeYears,
         cashflow: {
-            totalContributionsPaise: result.totalContributionsPaise,
-            totalWithdrawalsPaise: result.totalWithdrawalsPaise,
+            totalContributionsPaise: assertSafePaise(
+                result.totalContributionsPaise,
+                'total contributions',
+            ),
+            totalWithdrawalsPaise: assertSafePaise(
+                result.totalWithdrawalsPaise,
+                'total withdrawals',
+            ),
             totalEventNetPaise,
             netCashflowPaise: assertSafePaise(
                 result.totalContributionsPaise - result.totalWithdrawalsPaise + totalEventNetPaise,
@@ -757,14 +837,32 @@ function deltaAgainst(
             ? null
             : summary.financialIndependenceAgeYears - reference.financialIndependenceAgeYears;
     return {
-        balanceAtTargetAgePaise: assertSafePaise(summary.balanceAtTargetAgePaise - reference.balanceAtTargetAgePaise, 'delta balanceAtTargetAgePaise'),
-        targetCorpusAtTargetAgePaise: assertSafePaise(summary.targetCorpusAtTargetAgePaise - reference.targetCorpusAtTargetAgePaise, 'delta targetCorpusAtTargetAgePaise'),
-        balanceAtLifeExpectancyPaise: assertSafePaise(summary.balanceAtLifeExpectancyPaise - reference.balanceAtLifeExpectancyPaise, 'delta balanceAtLifeExpectancyPaise'),
+        balanceAtTargetAgePaise: assertSafePaise(
+            summary.balanceAtTargetAgePaise - reference.balanceAtTargetAgePaise,
+            'delta balanceAtTargetAgePaise',
+        ),
+        targetCorpusAtTargetAgePaise: assertSafePaise(
+            summary.targetCorpusAtTargetAgePaise - reference.targetCorpusAtTargetAgePaise,
+            'delta targetCorpusAtTargetAgePaise',
+        ),
+        balanceAtLifeExpectancyPaise: assertSafePaise(
+            summary.balanceAtLifeExpectancyPaise - reference.balanceAtLifeExpectancyPaise,
+            'delta balanceAtLifeExpectancyPaise',
+        ),
         monthsToFinancialIndependence: monthsDelta,
         financialIndependenceAgeYears: ageDelta,
-        totalContributionsPaise: assertSafePaise(summary.cashflow.totalContributionsPaise - reference.cashflow.totalContributionsPaise, 'delta totalContributionsPaise'),
-        totalWithdrawalsPaise: assertSafePaise(summary.cashflow.totalWithdrawalsPaise - reference.cashflow.totalWithdrawalsPaise, 'delta totalWithdrawalsPaise'),
-        netCashflowPaise: summary.cashflow.netCashflowPaise - reference.cashflow.netCashflowPaise,
+        totalContributionsPaise: assertSafePaise(
+            summary.cashflow.totalContributionsPaise - reference.cashflow.totalContributionsPaise,
+            'delta totalContributionsPaise',
+        ),
+        totalWithdrawalsPaise: assertSafePaise(
+            summary.cashflow.totalWithdrawalsPaise - reference.cashflow.totalWithdrawalsPaise,
+            'delta totalWithdrawalsPaise',
+        ),
+        netCashflowPaise: assertSafePaise(
+            summary.cashflow.netCashflowPaise - reference.cashflow.netCashflowPaise,
+            'delta netCashflowPaise',
+        ),
     };
 }
 
