@@ -1349,6 +1349,48 @@ tracker.step('2K. smallcase ppf nps mount');
     const smallcaseText = await smallcasePanel.innerText();
     assert.match(smallcaseText, /owner assumption — not a statutory rate\/rule/);
     assert.match(smallcaseText, /No saved what-if runs\./);
+    // N6 create-basket: a manual constituent at 6000 bp saves
+    // explicitly as incomplete-targets (never normalised), stays
+    // excluded from wealth totals, and persists in the optional
+    // collection. 2W below reseeds the collection, so this does
+    // not leak into the wiring assertions.
+    const createBasket = smallcasePanel.locator('[data-create-basket]');
+    await createBasket.locator('input[name="basketName"]').fill('Journey basket');
+    await createBasket.locator('[data-field="sourceKind"]').selectOption('manual');
+    await createBasket.locator('[data-field="label"]').fill('Journey manual');
+    await createBasket.locator('[data-field="value"]').fill('300');
+    await createBasket.locator('[data-field="valueAsOf"]').fill('2027-01-01');
+    await createBasket.locator('[data-field="valuationBasis"]').selectOption('manual-estimate');
+    // Invalid target text counts as invalid, never complete, even
+    // beside a 10000 bp entry.
+    await createBasket.locator('[data-field="targetWeightBasisPoints"]').fill('10000x');
+    assert.match(await createBasket.locator('[data-target-sum]').innerText(),
+        /invalid target.*status: incomplete-targets/s);
+    await createBasket.locator('[data-field="targetWeightBasisPoints"]').fill('6000');
+    assert.match(await createBasket.locator('[data-target-sum]').innerText(),
+        /6000 bp.*incomplete-targets/s);
+    await createBasket.getByRole('button', { name: 'Create basket' }).click();
+    // After save the workspace remounts from persisted records: the
+    // created basket and its constituent are visible at once (no
+    // reload), the empty-state text is gone, and the create form
+    // has reset blank.
+    await smallcasePanel.getByRole('heading', { name: 'Journey basket' })
+        .waitFor({ timeout: 10000 });
+    const afterCreateText = await smallcasePanel.innerText();
+    assert.match(afterCreateText, /Journey manual/);
+    assert.match(afterCreateText, /Target status: incomplete-targets \(targets sum to 6000 bp\)/);
+    assert.doesNotMatch(afterCreateText, /No baskets recorded\./);
+    assert.equal(await smallcasePanel.locator('[data-create-basket] input[name="basketName"]')
+        .inputValue(), '', 'create form resets blank after remount');
+    const createdBaskets = await page.evaluate(() => JSON.parse(
+        globalThis.localStorage.getItem('pfo-os.smallcase-ppf-nps.v1')).baskets);
+    assert.equal(createdBaskets.length, 1, 'created basket persisted');
+    assert.equal(createdBaskets[0].constituents[0].targetWeightBasisPoints, 6000);
+    assert.match(await smallcasePanel.innerText(), /excluded from wealth totals/);
+    // Manual PPF/NPS entry form is present and starts unchosen.
+    assert.equal(await smallcasePanel.locator('[data-create-account-record] select')
+        .evaluateAll((selects) => selects.every((select) => select.value === '')), true,
+        'PPF/NPS entry selects start unchosen — scheme never inferred');
     for (const width of [375, 320]) {
         await page.setViewportSize({ width, height: 800 });
         assert.equal(await page.evaluate(() =>
