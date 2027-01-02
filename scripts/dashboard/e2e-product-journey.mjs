@@ -640,7 +640,19 @@ try {
             .waitFor({ timeout: 5000 });
         await desk.locator('#review-result').getByText(/snapshot prompt-only, no automatic capture/)
             .waitFor({ timeout: 5000 });
-        await desk.locator('#review-result').getByText(/Last timer tick: none yet \/ next timer tick:/)
+        await desk.locator('#review-result').getByText(/Last timer tick: none yet \(age unknown/)
+            .waitFor({ timeout: 5000 });
+        // Next tick is start + 1h, but a slow journey may render
+        // after it passes: accept a future "in about …" age and a
+        // past "about … ago" age alike.
+        await desk.locator('#review-result')
+            .getByText(/Next timer tick: .*\((?:in (?:about |under )?[^)]+|(?:about |under )[^)]+ ago)\)/)
+            .waitFor({ timeout: 5000 });
+        await desk.locator('#review-result')
+            .getByText(/Template snapshot-capture-prompt — stated output only: Prompt record only/)
+            .waitFor({ timeout: 5000 });
+        await desk.locator('#review-result')
+            .getByText('Ages are shown as ages only; no freshness verdict or threshold is applied here.')
             .waitFor({ timeout: 5000 });
         await desk.locator('#review-result').getByText('Missed while off or paused: none reported.')
             .waitFor({ timeout: 5000 });
@@ -648,6 +660,10 @@ try {
             .waitFor({ timeout: 5000 });
         await desk.getByText('Pause timer', { exact: true }).click();
         await desk.locator('#review-result').getByText(/Timer paused\. The pause persists across restart\./)
+            .waitFor({ timeout: 5000 });
+        // Manual tick stays available while the timer is paused.
+        await desk.getByText('Run manual tick now', { exact: true }).click();
+        await desk.locator('#review-result').getByText(/Manual tick complete: 0 executed/)
             .waitFor({ timeout: 5000 });
         await desk.getByText('Resume timer', { exact: true }).click();
         await desk.locator('#review-result').getByText(/Timer resumed\. First tick 1h after resume/)
@@ -675,10 +691,36 @@ try {
             paused = route.request().method() === 'POST';
             return route.fulfill({ json: { job: { status: 'paused' } } });
         });
+        await desk.route('**/api/v1/automation/jobs/fixture/resume', route => {
+            paused = route.request().method() !== 'POST';
+            return route.fulfill({ json: { job: { status: 'active' } } });
+        });
         await desk.locator('#review-jobs').click();
+        // One vocabulary: the freshness workflow kind is named by
+        // its allowlisted template id on the job line.
+        await desk.locator('#review-result')
+            .getByText(/fixture \/ template data-freshness-check \/ active/)
+            .waitFor({ timeout: 5000 });
         await desk.getByText('Pause job', { exact: true }).click();
         await desk.getByText('Paused fixture', { exact: true }).waitFor({ timeout: 5000 });
         assert.equal(paused, true);
+        await desk.getByText('Resume job', { exact: true }).click();
+        await desk.getByText('Resumed fixture', { exact: true }).waitFor({ timeout: 5000 });
+        assert.equal(paused, false);
+        // Manual tick stays available when timer status is
+        // unavailable (cannot compute), through the same guard.
+        const timerUnavailable = route => route.fulfill({
+            json: { timer: null, timerStartError: 'fixture timer unavailable' },
+        });
+        await desk.route('**/api/v1/automation/timer', timerUnavailable);
+        await desk.locator('#review-jobs').click();
+        await desk.locator('#review-result')
+            .getByText(/Automation timer: cannot compute — timer status unavailable/)
+            .waitFor({ timeout: 5000 });
+        await desk.getByText('Run manual tick now', { exact: true }).click();
+        await desk.locator('#review-result').getByText(/Manual tick complete: 0 executed/)
+            .waitFor({ timeout: 5000 });
+        await desk.unroute('**/api/v1/automation/timer', timerUnavailable);
         await desk.route('**/api/v1/automation/jobs', route => route.fulfill({ status: 401, json: {} }));
         await desk.locator('#review-jobs').click();
         await desk.locator('#review-result').getByText(/Sign in/).waitFor({ timeout: 5000 });
