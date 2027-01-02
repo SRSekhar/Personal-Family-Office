@@ -1,12 +1,12 @@
 # WP30-14 Scenario Lab v1 — UI/API follow-up
 
 Status: package-level v1 implemented in `packages/calculators/src/ScenarioLab.ts`
-(`compareScenarioLabScenarios`, `applyScenarioLabChanges`). UI/API wiring is a
-follow-up, deliberately not done in this slice: the dashboard shell/journey
-(#672), registers (#673), serve/shutdown (#674), WP30-13 research/serve and the
-WP30-10 FIRE files were all in flight, so no file-disjoint UI/API surface was
-available. This note is the handoff for that wiring; it does not claim any UI
-exists.
+(`compareScenarioLabScenarios`, `applyScenarioLabChanges`); the dashboard
+workspace (`apps/dashboard/scenario-lab-workspace.js`, #694) and the stateless
+`POST /api/v1/scenarios/compare` route (`scripts/dashboard/scenario-compare.mjs`
++ `serve.mjs`, next-wave spec §6.1) are implemented. The workspace is not yet
+shell-mounted (WP30-05B mount + journey step still pending), so no live UI is
+claimed. This note remains the handoff for that mount.
 
 ## What v1 provides
 
@@ -26,10 +26,16 @@ exists.
 
 ## UI/API wiring checklist (follow-up slice)
 
-1. Serve endpoint: accept a `ScenarioLabRequest` JSON body, validate it is an
-   object, and return the `ScenarioLabResult` or the `RangeError` message as a
-   client error. Do not add defaults server-side; a missing field must surface
-   as the package's refusal, not be filled in.
+1. Serve endpoint: **done** (§6.1). `POST /api/v1/scenarios/compare` accepts
+   exactly `{ base, referenceScenarioId, scenarios }` as JSON (415 otherwise,
+   1 MiB body limit), returns the `ScenarioLabResult` plus
+   `advisoryOnly: true` / `persisted: false`, and surfaces the package's
+   refusal message as a 400. No defaults are added server-side; a missing
+   field surfaces as the package's refusal, not a filled-in value. Caps:
+   scenarios ≤ 12, changes ≤ 20 per scenario, base events ≤ 1200, generated
+   events ≤ 1200 per scenario. Unknown fields at every level are refused;
+   the base key list (`BASE_KEYS`) is fail-closed coupled to
+   `FireSimulationInput` — a new engine field is refused until listed.
 2. Dashboard workspace: base-assumption form reusing the existing FIRE
    simulator input controls, a scenario list (add/remove, 2–12), a reference
    selector, and a side-by-side table rendering summary + delta columns.
