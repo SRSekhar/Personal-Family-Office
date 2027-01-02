@@ -52,6 +52,14 @@ describe('mobile navigation disclosure (A01-C10-01)', () => {
         const css = await readFile(new URL('./styles.css', import.meta.url), 'utf8');
         expect(css).toContain('.nav-destination{display:grid;gap:2px;min-width:0}');
         expect(css).toContain('.nav-destination .nav-group{color:var(--pfo-color-muted)');
+        // Heading spacing: every .nav-group is the first child of
+        // its .nav-destination wrapper, so a bare
+        // .nav-group:first-child rule would zero the top padding
+        // on all seven headings. Only the first destination's
+        // heading drops it; the rest keep the 13px group spacing.
+        expect(css).toContain('.nav-group{padding:13px 10px 3px');
+        expect(css).toContain('.nav-destination:first-child>.nav-group{padding-top:0}');
+        expect(css).not.toContain('.nav-group:first-child');
     });
 
     it('shows the toggle and disclosed nav only at <=680px', async () => {
