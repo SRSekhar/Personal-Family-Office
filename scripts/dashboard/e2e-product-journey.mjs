@@ -65,6 +65,11 @@
  *      compute naming the line, entered needs (explicit zeros)
  *      produce the gap with formula beside it, excluded-policy
  *      section present, no verdict, 320/375px containment.
+ *   2X. Chat context pack (WP30-15C, after step 4) — consent
+ *      surface reachable, export OFF with reason and disabled
+ *      export button even after preview + consent, literal L1
+ *      preview with redaction report, invalid reply quarantined,
+ *      320/375px containment. No dialog is opened.
  *   2B. Ledger seeding — the synthetic ledger is seeded from the
  *      family account ids step 2 created (the ledger account ids
  *      match the family account ids here only because the seed copies
@@ -195,7 +200,7 @@ const NAV_TARGETS = [
     '#ledger-correction-proposals', '#ledger-import-templates', '#ledger-import', '#ledger-pending-review',
     '#ledger-reconciliation-history', '#ledger-finding-evidence', '#investment-corporate-actions', '#investment-portfolio-snapshot', '#account-connections',
     '#account-linking', '#import-management', '#obligations-register', '#coverage-gap', '#illiquid-assets', '#planning',
-    '#portfolio-risk', '#monthly-report', '#reports', '#audit-backup', '#database-storage', '#settings',
+    '#portfolio-risk', '#monthly-report', '#reports', '#audit-backup', '#context-pack', '#database-storage', '#settings',
 ];
 
 // Synthetic ledger fixtures, seeded in step 2B from the family
@@ -1553,6 +1558,51 @@ tracker.step('2V. coverage gap wiring');
     assert.match(await page.locator('#net-worth').innerText(), /₹1,00,000/,
         'the imported record must replace the records and set the overview net worth');
     assertNoPageErrors(pageErrors, 'CSV import');
+
+tracker.step('2X. context pack mount export off');
+    // 2X. WP30-15C: mounted consent surface, export OFF (§9.4
+    // 1A/2A). Preview + consent must not enable export; the
+    // separate recorded owner enable action has not been taken.
+    await page.goto(baseUrl + '#context-pack', { waitUntil: 'load' });
+    const contextPackPanel = page.locator('#context-pack');
+    await contextPackPanel.getByText('Chat context pack (tier L1 aggregates only)')
+        .waitFor({ timeout: 10000 });
+    assert.equal(await page.locator('.nav-item[href="#context-pack"]').getAttribute('aria-current'), 'page');
+    let contextPackText = await contextPackPanel.innerText();
+    assert.match(contextPackText, /Export OFF/);
+    assert.match(contextPackText, /No packs exported yet\./);
+    const exportButton = contextPackPanel.getByRole('button', { name: 'Export previewed pack' });
+    assert.equal(await exportButton.isDisabled(), true, 'export button disabled while flag off');
+    await contextPackPanel.getByPlaceholder('e.g. Monthly review').fill('Monthly review');
+    await contextPackPanel.getByPlaceholder('Destination label (owner-attested)')
+        .fill('Owner chat subscription');
+    await contextPackPanel.getByRole('button', { name: 'Preview L1 pack' }).click();
+    await contextPackPanel.getByText(/pack hash/).waitFor({ timeout: 10000 });
+    contextPackText = await contextPackPanel.innerText();
+    assert.match(contextPackText, /Redaction report/);
+    assert.match(contextPackText, /Never-leaves scan passed\./);
+    assert.equal(contextPackText.includes('E2E Imported deposit'), false,
+        'record names never appear in the pack surface preview');
+    await contextPackPanel.locator('.context-pack-consent input[type="checkbox"]').check();
+    assert.equal(await exportButton.isDisabled(), true,
+        'preview + consent do not enable export while the flag is off');
+    await contextPackPanel.locator('.context-pack-import').fill('{"not":"a reply"}');
+    await contextPackPanel.getByRole('button', { name: 'Validate reply into review inbox' }).click();
+    await contextPackPanel.getByText(/quarantined/).first().waitFor({ timeout: 10000 });
+    for (const width of [375, 320]) {
+        await page.setViewportSize({ width, height: 800 });
+        assert.equal(await page.evaluate(() =>
+            globalThis.document.documentElement.scrollWidth
+                <= globalThis.document.documentElement.clientWidth + 1), true,
+            'no document horizontal overflow at ' + width + 'px on context pack');
+        assert.equal(await contextPackPanel.evaluate((node) =>
+            node.scrollWidth <= node.clientWidth + 1), true,
+            'context pack panel does not overflow at ' + width + 'px');
+        assert.equal(await page.getByRole('button', { name: 'Menu', exact: true }).count(), 1,
+            'exactly one Menu toggle at ' + width + 'px');
+    }
+    await page.setViewportSize({ width: 1280, height: 720 });
+    assertNoPageErrors(pageErrors, 'context pack mount export off');
 
     tracker.step('5A. template pending approve commit');
     // 5A. Template → pending → approve → commit. The candidate is a

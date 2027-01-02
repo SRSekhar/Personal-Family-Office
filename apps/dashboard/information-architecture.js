@@ -19,7 +19,9 @@
  * under Planning); WP30-05B-6 mounted the smallcase/PPF/NPS
  * workspace as route 65 (`#smallcase-ppf-nps`, under Wealth);
  * WP30-12C wired the coverage-gap workspace as route 66
- * (`#coverage-gap`, under Protection & reports), and
+ * (`#coverage-gap`, under Protection & reports); WP30-15C
+ * mounted the context-pack consent surface as route 67
+ * (`#context-pack`, under Family & settings, export OFF), and
  * no destination is a dead end — each declares a default route
  * that is one of its own routes. `app.js` resolves the active
  * destination and breadcrumb through this registry; the tests pin
@@ -163,6 +165,7 @@ export const IA_DESTINATIONS = deepFreeze([
         routes: routes([
             ['family-setup', 'Family setup'],
             ['audit-backup', 'Audit & backup'],
+            ['context-pack', 'Chat context pack'],
             ['settings', 'Settings & data'],
         ]),
     },
