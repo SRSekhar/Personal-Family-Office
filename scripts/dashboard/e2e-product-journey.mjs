@@ -29,6 +29,13 @@
  *   2. Family setup — members, institutions, accounts and a manual
  *      holding are created, saved, and still there after a server
  *      restart on the same database.
+ *   2P. Figure provenance (WP30-05B-2) — the mounted provenance
+ *      workspace beside Net worth: with a saved family record but
+ *      no server provenance object yet, both totals are suppressed
+ *      with the reason (never ₹0), the not-recorded badge and its
+ *      warning are visible without expanding anything, the
+ *      drill-down opens/closes from the keyboard, and the panel
+ *      does not overflow at 320/375px. No dialog is opened.
  *   2B. Ledger seeding — the synthetic ledger is seeded from the
  *      family account ids step 2 created (the ledger account ids
  *      match the family account ids here only because the seed copies
@@ -145,7 +152,7 @@ const { chromium } = require('playwright');
 
 const OPERATOR_TOKEN = 'e2e-product-journey-' + 'x'.repeat(32);
 const NAV_TARGETS = [
-    '#overview', '#onboarding-checklist', '#financial-intelligence', '#family-setup', '#net-worth-view', '#records', '#historical-snapshots',
+    '#overview', '#onboarding-checklist', '#financial-intelligence', '#family-setup', '#net-worth-view', '#figure-provenance', '#records', '#historical-snapshots',
     '#investment-portfolio-overview', '#consolidated-performance', '#asset-class-mutual-funds', '#asset-class-indian-equities',
     '#asset-class-fixed-income-retirement', '#asset-class-real-estate', '#family-wealth', '#shared-ownership',
     '#investment-ledger', '#investment-cash-ledger', '#investment-allocation-workspace',
@@ -1018,6 +1025,57 @@ try {
     assert.match(await page.locator('#family-liabilities-list').innerText(), /E2E home loan/,
         'liabilities must survive a server restart in the canonical family record');
     assertNoPageErrors(pageErrors, 'family setup');
+
+    tracker.step('2P. figure provenance mount');
+    // 2P. Figure provenance (WP30-05B-2): private workspace, family
+    // record saved in step 2. The family-wealth response carries no
+    // provenance object yet (serve lane), so the mount must show
+    // both totals suppressed with the reason — never ₹0 — with the
+    // not-recorded badge and warning visible outside the drill-down.
+    await page.goto(baseUrl + '#figure-provenance', { waitUntil: 'load' });
+    const provenancePanel = page.locator('#figure-provenance');
+    await provenancePanel.locator('.provenance-card').first()
+        .waitFor({ state: 'visible', timeout: 10000 });
+    assert.equal(await provenancePanel.locator('.provenance-card').count(), 2,
+        'verified and including-estimates provenance cards both render');
+    const provenanceText = await provenancePanel.innerText();
+    assert.match(provenanceText, /Net worth \(verified\)/);
+    assert.match(provenanceText, /Net worth \(including estimates\)/);
+    assert.match(provenanceText, /Cannot compute — the server does not supply a provenance object/);
+    assert.match(provenanceText, /Provenance not recorded/);
+    assert.match(provenanceText, /predates provenance recording/);
+    assert.equal(provenanceText.includes('₹0.00'), false,
+        'a suppressed total is never rendered as ₹0');
+    assert.equal(await page.locator('.nav-item[href="#figure-provenance"]').getAttribute('aria-current'), 'page',
+        'provenance nav item is current on its route');
+    assert.equal(await page.getByRole('button', { name: 'Menu', exact: true }).count(), 1,
+        'exactly one Menu toggle');
+    // Keyboard in/out of the drill-down: summary is focusable, Enter
+    // opens, Enter again closes, focus stays on the summary.
+    const drillSummary = provenancePanel.locator('.provenance-card').first()
+        .locator('.provenance-drilldown > summary');
+    await drillSummary.focus();
+    await page.keyboard.press('Enter');
+    assert.equal(await provenancePanel.locator('.provenance-card').first()
+        .locator('.provenance-drilldown').evaluate((node) => node.open), true,
+        'Enter opens the provenance drill-down');
+    await page.keyboard.press('Enter');
+    assert.equal(await provenancePanel.locator('.provenance-card').first()
+        .locator('.provenance-drilldown').evaluate((node) => node.open), false,
+        'Enter again closes the provenance drill-down');
+    // 320/375px: panel and document do not overflow horizontally.
+    for (const width of [375, 320]) {
+        await page.setViewportSize({ width, height: 800 });
+        assert.equal(await page.evaluate(() =>
+            globalThis.document.documentElement.scrollWidth
+                <= globalThis.document.documentElement.clientWidth + 1), true,
+            'no document horizontal overflow at ' + width + 'px on figure provenance');
+        assert.equal(await provenancePanel.evaluate((node) =>
+            node.scrollWidth <= node.clientWidth + 1), true,
+            'provenance panel does not overflow at ' + width + 'px');
+    }
+    await page.setViewportSize({ width: 1280, height: 720 });
+    assertNoPageErrors(pageErrors, 'figure provenance mount');
 
     tracker.step('2B. ledger seeding');
     // 2B. Seed the ledger from the family account ids step 2 created,
