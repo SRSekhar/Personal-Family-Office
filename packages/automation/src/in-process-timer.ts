@@ -33,14 +33,26 @@
  * against one automation store.
  *
  * Missed runs: the first tick is at start + 1h (no start-up burst).
- * Jobs already due when the timer starts or resumes are reported
- * once per job in `missedReports` (not burst-caught-up); the next
- * tick then applies each job's own owner-chosen misfire policy
- * (run-once collapse or skip) exactly as a manual tick would.
- * Pause/resume is owner control; pausing does not cancel a tick
- * already in flight. The interval handle is `unref`ed where the
- * host supports it, so the timer never keeps a draining process
- * alive past graceful shutdown; hosts must still call `stop()`.
+ * That first-tick timing and the snapshot template's prompt-only
+ * behaviour are the §9.5 RECOMMENDED defaults, not yet an owner
+ * ruling: they are implemented fail-closed (no burst, no automatic
+ * snapshot capture) and the wiring slice must record the owner's
+ * §9.5 decision before/at wiring rather than treating either as
+ * decided. Jobs already due when the timer starts or resumes are
+ * reported once per job in `missedReports` (not burst-caught-up);
+ * the next tick then applies each job's own owner-chosen misfire
+ * policy (run-once collapse or skip) exactly as a manual tick would.
+ * Pause/resume is owner control, persisted in the durable store
+ * (`timerPause`, audited `timer.paused`/`timer.resumed`) so a pause
+ * survives restart and side-store backup/restore; `start()` on a
+ * restored pause schedules nothing until explicit `resume()`, and
+ * `stop()` (host shutdown) never clears a persisted pause. Pausing
+ * does not cancel a tick already in flight, and an explicit manual
+ * tick (`tickNow()` / the manual tick route) remains available
+ * while paused through the same serialisation guard. The interval
+ * handle is `unref`ed where the host supports it, so the timer
+ * never keeps a draining process alive past graceful shutdown;
+ * hosts must still call `stop()`.
  *
  * Opt-in wiring (17-B, after the serve.mjs owner slice merges) is
  * deliberately not done here: the host constructs the timer over
@@ -355,11 +367,19 @@ export interface AutomationTimerOptions {
 
 export function createAutomationTimer(options: AutomationTimerOptions): AutomationTimer {
     const rawOptions: unknown = options;
+    const rawAutomation: unknown =
+        typeof rawOptions === 'object' && rawOptions !== null
+            ? (rawOptions as Record<string, unknown>)['automation']
+            : null;
     if (
         typeof rawOptions !== 'object' ||
         rawOptions === null ||
+        typeof rawAutomation !== 'object' ||
+        rawAutomation === null ||
         typeof options.automation.tick !== 'function' ||
-        typeof options.automation.listJobs !== 'function'
+        typeof options.automation.listJobs !== 'function' ||
+        typeof options.automation.timerPausedAt !== 'function' ||
+        typeof options.automation.setTimerPaused !== 'function'
     ) {
         fail('invalid-definition', 'createAutomationTimer requires a durable automation instance.');
     }
@@ -385,10 +405,15 @@ export function createAutomationTimer(options: AutomationTimerOptions): Automati
             clearInterval(handle as ReturnType<typeof setInterval>);
         });
 
-    let state: AutomationTimerState = 'stopped';
+    // A persisted owner pause is restored, never silently dropped:
+    // the timer constructs paused and start() schedules nothing
+    // until explicit resume().
+    const restoredPauseAt = automation.timerPausedAt();
+    let state: AutomationTimerState = restoredPauseAt === null ? 'stopped' : 'paused';
+    let pauseRestored = restoredPauseAt !== null;
     let handle: unknown = null;
     let startedAt: string | null = null;
-    let pausedAt: string | null = null;
+    let pausedAt: string | null = restoredPauseAt;
     let lastTickAt: string | null = null;
     let nextTickAt: string | null = null;
     let tickInFlight = false;
@@ -565,10 +590,25 @@ export function createAutomationTimer(options: AutomationTimerOptions): Automati
                 return status();
             }
             if (state === 'paused') {
+                if (pauseRestored) {
+                    // Host start under a persisted owner pause:
+                    // respect it, schedule nothing, do not crash
+                    // the host. Explicit resume() is the only exit.
+                    return status();
+                }
                 fail(
                     'invalid-state',
                     'Automation timer is paused; resume() it instead of start().',
                 );
+            }
+            // A pause persisted after construction (e.g. restored
+            // store) is likewise respected, never scheduled over.
+            const persistedAt = automation.timerPausedAt();
+            if (persistedAt !== null) {
+                state = 'paused';
+                pausedAt = persistedAt;
+                pauseRestored = true;
+                return status();
             }
             const at = timestamp();
             // Schedule before committing state: if the host timer
@@ -595,8 +635,13 @@ export function createAutomationTimer(options: AutomationTimerOptions): Automati
             // Timestamp first: a broken clock must not strand a
             // running-labelled timer with its interval already cleared.
             const at = timestamp();
+            // Persist before unscheduling: if the store write fails
+            // the timer stays truthfully running rather than
+            // claiming a pause a restart would silently drop.
+            const persistedAt = automation.setTimerPaused(at, { actor, at });
             unschedule();
-            pausedAt = at;
+            pausedAt = persistedAt ?? at;
+            pauseRestored = false;
             state = 'paused';
             return status();
         },
@@ -608,20 +653,35 @@ export function createAutomationTimer(options: AutomationTimerOptions): Automati
             state = 'running';
             try {
                 schedule(at);
+                // Clear the persisted pause only once scheduling
+                // succeeded; if clearing fails, roll back to paused
+                // so store and timer never disagree.
+                automation.setTimerPaused(null, { actor, at });
             } catch (error) {
+                unschedule();
                 state = 'paused';
-                handle = null;
-                nextTickAt = null;
                 throw error;
             }
             pausedAt = null;
+            pauseRestored = false;
+            startedAt ??= at;
             reportMissed(at, 'timer-resume');
             return status();
         },
         stop(): AutomationTimerStatus {
             unschedule();
-            state = 'stopped';
-            pausedAt = null;
+            // Host shutdown is not an owner resume: a persisted
+            // pause survives stop() and the next start().
+            const persistedAt = automation.timerPausedAt();
+            if (persistedAt !== null) {
+                state = 'paused';
+                pausedAt = persistedAt;
+                pauseRestored = true;
+            } else {
+                state = 'stopped';
+                pausedAt = null;
+                pauseRestored = false;
+            }
             return status();
         },
         status,

@@ -52,23 +52,44 @@ Local, deterministic automation for PFO OS (Mission R Day 8).
   jobs missing a required owner-entered input are refused at
   definition (`defineAllowlistedTimerJob`) and again at every tick
   (legacy jobs are listed in `status().refusedJobs` with reasons,
-  never auto-run). Manual tick/run-now are unchanged. Pause/resume/
-  stop are owner controls; jobs due while the timer was off/paused
-  are reported once per job in `status().missedReports`, then each
-  job's own misfire policy applies — no catch-up burst. Overlap is
-  guarded in the timer and by the scheduler's dispatch conflict
-  (17-0 serialisation); one server process per automation store —
+  never auto-run). Manual tick/run-now are unchanged. Pause/resume
+  are owner controls persisted in the durable store (`timerPause`,
+  audited `timer.paused`/`timer.resumed`) so a pause survives
+  restart and side-store backup/restore of
+  `durable-automation.json`; `start()` under a restored pause
+  schedules nothing until explicit `resume()`, and `stop()` (host
+  shutdown) never clears a persisted pause. Legacy stores without
+  `timerPause` load unpaused (preserve-if-absent); a malformed
+  pause record is corruption and is refused, never silently
+  unpaused. Jobs due while the timer was off/paused are reported
+  once per job in `status().missedReports`, then each job's own
+  misfire policy applies — no catch-up burst. Overlap is guarded
+  in the timer and by the scheduler's dispatch conflict (17-0
+  serialisation); one server process per automation store —
   cross-process tick safety is not claimed.
 
-    Opt-in host wiring (WP30-17-B, sequenced behind the `serve.mjs`
-    owner slice; not wired in this package slice): construct
-    `createAutomationTimer({ automation })` over the server's existing
-    durable automation instance, `start()` after listen, `stop()` on
-    graceful shutdown (the interval handle is also `unref`ed), update
-    the startup banner to state the 1h cadence + allowlist +
-    one-server assumption, and surface `status()` (last/next tick,
-    missed, refused, dead-letter via the existing route) in the
-    review desk with pause/resume. The renewal-lookahead observation
-    provider must derive events from the obligations calendar and the
+    **Classification: PARTIAL — package implemented+tested, timer
+    unwired.** The shipped server still ticks only via explicit
+    `POST /api/v1/automation/tick` and its startup banner ("no
+    timer") stays truthful until the wiring slice lands. First
+    tick at start + 1h (no start-up burst) and snapshot
+    prompt-only are the §9.5 **recommended, not yet owner-decided**
+    defaults, implemented fail-closed; the wiring slice must record
+    the owner's §9.5 decision before/at wiring and must not enable
+    automatic snapshot capture without explicit confirmation.
+
+    Opt-in host wiring (WP30-17-B, the last `serve.mjs` slice,
+    after the goals route merges; not wired in this package prep
+    slice): construct `createAutomationTimer({ automation })` over
+    the server's existing durable automation instance, `start()`
+    after listen (respecting a restored pause), `stop()` on
+    graceful shutdown without breaking the second-signal contract
+    (the interval handle is also `unref`ed), update the startup
+    banner to state the 1h cadence + allowlist + one-server
+    assumption, and surface `status()` (last/next tick, missed,
+    refused, dead-letter via the existing route) in the review
+    desk with pause/resume and manual tick retained through the
+    same guard. The renewal-lookahead observation provider must
+    derive events read-only from the obligations calendar and the
     local (IST) calendar date; until it exists the builtin handler
     reports honest `evidence-missing`, never a fabricated pass.
